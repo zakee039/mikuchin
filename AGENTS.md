@@ -12,6 +12,15 @@
 - Python、CUDA、引擎可执行文件和构建产物继续使用 `runtime/`。旧布局通过 `scripts/migrate-user-data.py` 在启动器安全退出后一次迁移。Windows SM86 引擎的 cuBLAS 依赖由 `scripts/stage-native-cuda-libraries.ps1` 从私有 runtime 部署到引擎同目录。
 - 每项任务的时间线由 Worker 和 SQLite 记录。API 请求本地写完后只能报告等待生成结果，真实响应头、传输字节和失败原因分别记录。继续执行单次收费请求与原有幂等约束。
 
+## 2026-11-30 v0.5.5 三端统一版本
+
+- 产品主程序、Launcher、Android 统一 0.5.5 / versionCode 505；官方引擎保持 v0.2.20-poly.6。此次只提交 main 与 Git tag，不创建 GitHub Release。
+
+## 2026-11-30 PolyStrata v0.2.20-poly.6 正式切换（覆盖旧 pin）
+
+- 正式官方子模块锁定 `v0.2.20-poly.6` / `ce7010d6cd1e15e6defed027360fd49de9afb246`，源码零修改；正式 runtime `runtime/polystrata-v0.2.20-poly.6/prebuilt`。产品仍为 0.5.4，原 GitHub tag/release 不动。
+- 已完成独立 A/B、真实 SSE、CPU vision、auto Tool Calling、KV save/unload/load/restore、191 Gateway / 103 Web / 10 repository 检查；正式启动器重编译及服务加载已验证。备份及回滚详见 `docs/NATIVE_POLYSTRATA_V0220_POLY6_2026-11-30.md`。
+
 ## 2026-11-26 PolyStrata v0.2.20-poly.5 正式切换（引擎新 pin，覆盖旧引擎 pin 记录）
 
 - 用户明确授权直接在 `main` 升级，不新建分支。官方子模块现锁定 `v0.2.20-poly.5` / `d62dfacbe185dfbb447e79c5fb1091ae189afc64`，官方源码零修改；产品仍为 0.5.2，原 GitHub `v0.5.2` tag/release 不动。
