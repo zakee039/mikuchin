@@ -37,7 +37,7 @@ You manage models, conversations, character data, and generated images on your o
 - Backed by a model-independent SQLite store (`character_cards.sqlite3`) with full SillyTavern `chara_card_v2` import/export support.
 - **Three-Tier User Identity Binding**: Each character independently selects `None`, `Global Identity`, or `Character-Specific Independent Identity`.
 - **Per-Session Role Lock**: New chats can switch roles freely before the first turn and lock automatically once a message or greeting is recorded, displaying a deterministic color-coded role watermark in the history drawer.
-- **Character Reference Artwork & Autosave**: Upload reference portraits (`character/<role-name>/reference.png`) used as weak visual identity/style references during character-related chat image generation (while prioritizing the current turn's outfit, pose, and scene). All character fields, Worldbook entries, Markdown sources, and settings persist automatically with live status feedback.
+- **Character Reference Artwork & Autosave**: Upload reference portraits (`user/character/<role-name>/reference.png`) used as weak visual identity/style references during character-related chat image generation (while prioritizing the current turn's outfit, pose, and scene). All character fields, Worldbook entries, Markdown sources, and settings persist automatically with live status feedback.
 
 ### 3. Image Studio
 - **Multi-Profile Architecture**: Switch seamlessly between **Qwen-Image 2.1 Turbo Official** (8-step generation, native `--ref-image` editing via Qwen3-VL, and allowlisted **Qwen LoRA** loading), **Qwen-Image 2.1 Turbo Uncensored**, **Animagine XL 4.0**, and **SDXL Base 1.0** (native `img2img`).
@@ -46,7 +46,7 @@ You manage models, conversations, character data, and generated images on your o
 - **OpenAI-Compatible Image APIs (v0.2.9)**: Configure providers, optional proxies and API keys in Settings; discover candidate model IDs and upload multiple reference images with capability-based fallback. View generation progress and elapsed time, and optionally apply local Real-ESRGAN 4× upscaling.
 
 ### 4. Unified Gallery (Gallery)
-- **Unified Gallery — automatic indexing**: Collects generated pictures from Image Studio and conversations, whether produced locally or through an API. The first visit backfills existing pictures; successful generations update `chat/gallery-index.sqlite3` and create thumbnail caches. Private images are not uploaded to GitHub.
+- **Unified Gallery — automatic indexing**: Collects generated pictures from Image Studio and conversations, whether produced locally or through an API. The first visit backfills existing pictures; successful generations update `user/images/gallery-index.sqlite3` and create thumbnail caches. Private images are not uploaded to GitHub.
 - **Gallery navigation and variants**: Filter by source (All / Image Gen / Chat / Local / API), sort by date, open a full-size viewer, use ← / → and `Esc` on desktop or swipe on mobile. Original and 4× upscaled images are grouped under one thumbnail (with a shaded count badge); the detail view can delete either version separately.
 - **NSFW and bulk management**: The gallery's **Show NSFW** toggle defaults to off, blurring marked images. You can reveal an image temporarily, manually mark/unmark one, or batch-mark selected works as NSFW. A model name containing `uncensored` is only a heuristic, **not image-content classification or access protection**. Multi-select supports selecting loaded items, clearing selection and deleting several works; normal and bulk deletion remove **both versions of each work**, permanently. Chat references to deleted images will stop working.
 
@@ -120,9 +120,7 @@ mikuchin/
 ├── backend/
 │   ├── polystrata/         # Bundled inference engine sources, tracked by this repository
 │   └── services/           # Model-independent services
-├── character/              # Character cards and reference artwork
-├── chat/                   # Sessions, generated images and KV snapshots
-├── config/                 # Local configuration (Git-ignored)
+├── user/                   # User data: characters, chats, gallery and settings
 ├── docs/                   # Official website (GitHub Pages: mikuchin.zakee.fun)
 ├── frontend/
 │   ├── android/            # Kotlin / WebView / tsnet client

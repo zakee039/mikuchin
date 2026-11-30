@@ -152,6 +152,6 @@ test("Native release installation never silently adopts the compiled developer w
   assert.match(rust, /if cfg!\(debug_assertions\)/);
   assert.match(rust, /MIKUCHIN_NATIVE_HOME/);
   assert.match(rust, /MIKUCHIN_NATIVE_RUNTIME_HOME/);
-  assert.match(rust, /backend\/polystrata\/serve\/server\.py/);
+  assert.match(rust, /backend\/polystrata\/terminal\/serve\/server\.py/);
   assert.match(rust, /Native backend not found beside launcher/);
 });

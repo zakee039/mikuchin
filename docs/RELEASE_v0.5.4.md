@@ -8,16 +8,9 @@
 - 点击每条任务「删除记录」左侧的「日志」可以查看带时间的完整阶段记录和失败详情。运行中的任务也可以打开日志。刷新网页或切换设备后仍能按任务读取。旧任务可恢复的阶段取决于当时保存的时间戳和 Worker 日志。
 - 参考图仍在浏览器内解码时会暂时禁用提交，避免快速点击造成参考图遗漏。
 
-## Windows 用户数据迁移
+## Windows 用户数据
 
-已有 v0.5.3 部署在更新源码后，先从托盘「安全退出」旧启动器，再用项目虚拟环境从根目录执行：
-
-```powershell
-.\runtime\.venv\Scripts\python.exe scripts/migrate-user-data.py
-.\scripts\stage-native-cuda-libraries.ps1
-```
-
-首条命令适用于旧数据仍在原位、目标 `user/` 为空的部署。它校验文件 SHA-256、SQLite 完整性及各表行数，更新模型配置中的本机路径，并输出原目录的备份位置。第二条命令面向项目固定的 Windows SM86 引擎，会核验引擎同目录的两项 cuBLAS 依赖。
+正式部署使用项目根目录的 `user/` 存储用户数据。旧版数据迁移工具已随工作区整理移除。SM86 引擎的 CUDA 依赖仍可通过 `scripts/stage-native-cuda-libraries.ps1` 核验。
 
 | 内容 | 新位置 |
 | --- | --- |

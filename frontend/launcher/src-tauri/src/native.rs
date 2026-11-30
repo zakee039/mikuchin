@@ -47,8 +47,7 @@ pub(crate) fn state_dir() -> PathBuf {
 fn project_root() -> Result<PathBuf, String> {
     fn has_native_backend(root: &Path) -> bool {
         root.join("backend/gateway/supervisor.py").is_file()
-            && (root.join("backend/polystrata/terminal/serve/server.py").is_file()
-                || root.join("backend/polystrata/serve/server.py").is_file())
+            && root.join("backend/polystrata/terminal/serve/server.py").is_file()
     }
     if let Some(explicit) = std::env::var_os("MIKUCHIN_NATIVE_HOME") {
         let root = PathBuf::from(explicit);
@@ -1033,7 +1032,6 @@ fn reserve_test_port() -> Result<u16, String> {
 /// Headless smoke: launcher binary -> supervisor -> official mock + worker + Gateway.
 /// Does not modify production settings, DPAPI key, models or stable ports.
 pub fn self_test() -> i32 {
-    let full = std::env::args().any(|arg| arg == "--self-test-full");
     let result = (|| -> Result<Value, String> {
         let root = project_root()?;
         let runtime = runtime_root(&root)?;
@@ -1044,12 +1042,12 @@ pub fn self_test() -> i32 {
         }
         let data_dir = std::env::temp_dir().join(format!("mikuchin-native-tauri-smoke-{}", std::process::id()));
         let spec = LaunchSpec {
-            root: root.clone(),
+            root,
             python: runtime.join(".venv/Scripts/python.exe"),
             data_dir: data_dir.clone(),
-            config: if full { Some(root.join("user/config/official-sm86-model-test.json")) } else { None },
+            config: None,
             idle_override: None,
-            engine: if full { "strata" } else { "mock" },
+            engine: "mock",
             gateway_port,
             official_port,
             key: security::random_api_key()?,
@@ -1057,7 +1055,7 @@ pub fn self_test() -> i32 {
         let log_path = data_dir.join("launcher-supervisor.log");
         let mut child = spawn_supervisor(&spec, &log_path, false)?;
         let outcome = (|| -> Result<Value, String> {
-            let deadline = Instant::now() + Duration::from_secs(if full { 130 } else { 35 });
+            let deadline = Instant::now() + Duration::from_secs(35);
             while Instant::now() < deadline {
                 if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                     return Err(format!("Supervisor quit early: {status}"));
@@ -1088,7 +1086,7 @@ pub fn self_test() -> i32 {
                 "model":model, "children":status["children"]}))
         })();
         let stop_result = request_stop(&mut child);
-        let deadline = Instant::now() + Duration::from_secs(if full { 50 } else { 20 });
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut stopped = false;
         while Instant::now() < deadline {
             if child.try_wait().map_err(|e| e.to_string())?.is_some() {

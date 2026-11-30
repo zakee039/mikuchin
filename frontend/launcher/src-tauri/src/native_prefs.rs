@@ -29,7 +29,7 @@ impl Default for NativePrefs {
             auto_start_service: true,
             watchdog: true,
             manual_unloaded: false,
-            model_config: "official-sm86-model-test.json".into(),
+            model_config: "G4-MeroMero-26B-Q4_K_M.json".into(),
             idle_unload_s: 900,
             lan_access: false,
             cf_enabled: false,
@@ -174,7 +174,7 @@ mod tests {
     fn model_selection_only_accepts_safe_filenames() {
         let previous: NativePrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(previous.idle_unload_s, 900);
-        assert_eq!(previous.model_config, "official-sm86-model-test.json");
+        assert_eq!(previous.model_config, "G4-MeroMero-26B-Q4_K_M.json");
         assert!(valid_config_name("qwen3.5-4b-q4.json"));
         for bad in ["../stable.json", "C:\\secret.json", "/tmp/model.json",
                     ".hidden.json", "config/other.json", "config\\other.json"] {

@@ -1,7 +1,7 @@
 # Create or repair the Mikuchin desktop shortcut.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$exe = Join-Path $root 'frontend\launcher\portable\Mikuchin.exe'
+$exe = Join-Path $root 'runtime\tauri-target\debug\mikuchin.exe'
 $icon = Join-Path $root 'frontend\launcher\src-tauri\icons\icon.ico'
 if (-not (Test-Path -LiteralPath $exe)) { throw "Mikuchin.exe missing: $exe" }
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')

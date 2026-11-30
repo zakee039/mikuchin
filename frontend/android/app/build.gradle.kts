@@ -53,15 +53,6 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
-        // Separate install ID and data/Keystore/tsnet directories.
-        // Never overwrite or reuse the stable Android app's signing identity.
-        create("nativePreview") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".nativepreview"
-            versionNameSuffix = "-native-preview"
-            manifestPlaceholders["appLabel"] = "Mikuchin Native Dev"
-            signingConfig = signingConfigs.getByName("debug")
-        }
     }
 
     compileOptions {

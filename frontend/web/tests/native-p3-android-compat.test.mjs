@@ -20,12 +20,10 @@ test("Native Android health challenge is recognized before any API Key is sent",
   assert.doesNotMatch(activity, /healthCode !in 200\.\.299/);
 });
 
-test("Separate Native Android preview does not overwrite stable package or Tailnet state", () => {
+test("Android uses the production application ID and Tailnet state", () => {
   assert.match(gradle, /applicationId = "com\.mikuchin\.client"/);
-  assert.match(gradle, /create\("nativePreview"\)/);
-  assert.match(gradle, /applicationIdSuffix = "\.nativepreview"/);
-  assert.match(gradle, /signingConfig = signingConfigs\.getByName\("debug"\)/);
+  assert.doesNotMatch(gradle, /nativePreview|\.nativepreview/);
   assert.match(manifest, /android:label="\$\{appLabel\}"/);
-  assert.match(tailscale, /context\.packageName\.endsWith\("\.nativepreview"\)/);
-  assert.match(tailscale, /"mikuchin-native-android"/);
+  assert.match(tailscale, /DEFAULT_HOSTNAME = "mikuchin-android"/);
+  assert.match(tailscale, /context\.noBackupFilesDir, "tailscale"/);
 });

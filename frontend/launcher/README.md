@@ -92,7 +92,7 @@ Run the compiled native executable with `--self-test` to verify a real start/sto
 
 ## Desktop shortcut and default window placement
 
-- Run `powershell -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1` from the Mikuchin product root to create or repair `Mikuchin.lnk` on the current Windows desktop. It points to `frontend/launcher/portable/Mikuchin.exe` and uses the product icon. A stale PolyStrata Manager shortcut is retired only when it still points to the legacy executable.
+- Run `powershell -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1` from the Mikuchin product root to create or repair `Mikuchin.lnk` on the current Windows desktop. It points to `runtime/tauri-target/debug/mikuchin.exe` and uses the product icon.
 - On startup, tray clicks and reopening an existing Manager, the **window center** is placed at **67% of the selected monitor's work-area width** and **50% of its work-area height**. The work area excludes the taskbar, unlike the full monitor bounds.
 - Tray clicks select their monitor; normal desktop startup uses the primary monitor. Coordinates use physical pixels for mixed-DPI monitors; the resulting top-left position is clamped to stay within the work area.
 - The placement is intentionally recalculated on show, so closing the window to the tray and reopening it does not preserve an off-screen location.

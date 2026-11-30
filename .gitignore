@@ -1,25 +1,12 @@
 # Runtime and private data
 /runtime/
-/chat/**
-!/chat/README.md
-/character/*/reference.png
-/character/*/reference.tmp
-/test/backups/
-/test/artifacts/
-/test/temp/
-/test/results/
-/models/**
-!/models/README.md
-/config/*.json
-!/config/*.example.json
-/config/*.local.*
+/user/
 *.log
 *.dpapi
 *.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal
 # Desktop build output
-/user/
 /frontend/launcher/node_modules/
 /frontend/launcher/dist/
 /frontend/launcher/portable/
@@ -30,7 +17,6 @@
 **/.pytest_cache/
 .venv/
 
-/config/*.bak
 
 # Local promo media and scratch folders (do not upload to GitHub)
 /Adobe Premiere Pro Audio Previews/

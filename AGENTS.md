@@ -1,5 +1,11 @@
 # Mikuchin 版本与发布规则（仓库级指令）
 
+## 当前工作区整理
+
+- 本仓库的 Git 元数据在项目根目录 `.git/`，官方子模块固定使用 `backend/polystrata/terminal/`。旧工作树路径、旧数据布局和旧预览版本仅供历史文档追溯。
+- 正式入口为 `runtime/tauri-target/debug/mikuchin.exe`，用户数据保存在 `user/`。旧版迁移工具、旧模型测试配置和预览构建入口已移除。测试使用 `backend/gateway`、`tests` 及前端各自的测试目录。
+
+
 ## 2026-11-30 v0.5.4 用户目录与生图日志
 
 - 正式 Native 用户数据根为项目的 `user/`。会话库、角色卡、画廊、参考图、API 设置及任务日志均随此目录保存。模型配置在 `user/config/`，启动器偏好与 DPAPI 凭据在 `user/launcher/`。整个目录受 Git 忽略。下文旧运行目录仅供追溯。
