@@ -91,18 +91,19 @@ class ImageNetworkStageTest(unittest.TestCase):
                     self.assertTrue(self.waiting.wait(1))
                     deadline = time.monotonic()+1
                     while len(self.events)<3 and time.monotonic()<deadline: time.sleep(.005)
-                    self.assertEqual(self.events, ['正在建立 API 连接','正在发送生图请求','等待服务商响应'])
+                    self.assertEqual(self.events, ['正在建立 API 连接','正在发送生图请求','请求已发出，等待服务商返回生成结果'])
                 finally:
                     self.allow_response.set()
                 future.result(timeout=3)
-        self.assertEqual(self.events[3:], ['正在接收 API 响应体','正在处理生成图片','正在保存图片'])
+        self.assertEqual(self.events[3:], ['收到 HTTP 200 响应头，正在接收响应体', f'响应体接收完成 · {len(self.body):,} 字节',
+                                          '正在处理生成图片','正在保存图片'])
         self.assertEqual(len(self.calls), 1)
 
     def test_http_proxy_real_request(self):
         # The local server acts as an HTTP forward proxy and replies itself.
         with running(self.server()) as port:
             self.generate(self.service(80, f'http://127.0.0.1:{port}'))
-        self.assertEqual(self.events[:3], ['正在建立 API 连接','正在发送生图请求','等待服务商响应'])
+        self.assertEqual(self.events[:3], ['正在建立 API 连接','正在发送生图请求','请求已发出，等待服务商返回生成结果'])
         self.assertTrue(self.calls[0].startswith('http://'))
 
     def test_socks_proxy_real_request(self):
@@ -137,7 +138,7 @@ class ImageNetworkStageTest(unittest.TestCase):
                         except OSError: pass
             with running(socketserver.ThreadingTCPServer(('127.0.0.1',0),SocksHandler)) as proxy_port:
                 self.generate(self.service(target_port,f'socks5h://127.0.0.1:{proxy_port}'))
-        self.assertEqual(self.events[:3], ['正在建立 API 连接','正在发送生图请求','等待服务商响应'])
+        self.assertEqual(self.events[:3], ['正在建立 API 连接','正在发送生图请求','请求已发出，等待服务商返回生成结果'])
         self.assertEqual(len(self.calls),1)
 
     def test_timeout_after_request_sent_is_distinguished(self):
@@ -146,7 +147,7 @@ class ImageNetworkStageTest(unittest.TestCase):
             service=self.service(port); service['timeout_seconds']=.1
             with self.assertRaisesRegex(providers.ImageProviderError,'本地请求写入完成'):
                 self.generate(service)
-        self.assertEqual(self.events[-1], '等待服务商响应')
+        self.assertEqual(self.events[-1], '请求已发出，等待服务商返回生成结果')
         self.assertEqual(len(self.calls),1)
 
     def test_connection_failure_does_not_claim_request_sent(self):
@@ -163,7 +164,7 @@ class ImageNetworkStageTest(unittest.TestCase):
         with running(self.server()) as port:
             self.generate(self.service(port), bad_status)
         self.assertEqual(len(self.calls),1)
-        self.assertIn('等待服务商响应',self.events)
+        self.assertIn('请求已发出，等待服务商返回生成结果',self.events)
 
     def test_redirect_does_not_replay_generation_post(self):
         self.redirect=True

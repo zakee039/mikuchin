@@ -65,6 +65,21 @@ class ImageJobStore:
                 started_at REAL,finished_at REAL,source_id TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS jobs_created ON jobs(created DESC);
+            CREATE TABLE IF NOT EXISTS job_events(
+                seq INTEGER PRIMARY KEY, job_id TEXT NOT NULL,
+                at REAL NOT NULL, message TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS job_events_by_job ON job_events(job_id,seq);
+            CREATE TRIGGER IF NOT EXISTS job_events_create AFTER INSERT ON jobs BEGIN
+                INSERT INTO job_events(job_id,at,message) VALUES(NEW.id,NEW.created,NEW.phase);
+            END;
+            CREATE TRIGGER IF NOT EXISTS job_events_phase AFTER UPDATE ON jobs
+                WHEN OLD.phase != NEW.phase OR OLD.state != NEW.state BEGIN
+                INSERT INTO job_events(job_id,at,message) VALUES(NEW.id,NEW.updated,NEW.phase);
+            END;
+            CREATE TRIGGER IF NOT EXISTS job_events_delete AFTER DELETE ON jobs BEGIN
+                DELETE FROM job_events WHERE job_id=OLD.id;
+            END;
             -- Stable idempotency keys for explicit user-initiated chat images.
             -- A browser refresh/timeout must never trigger a second paid job.
             CREATE TABLE IF NOT EXISTS chat_image_requests(
@@ -336,7 +351,21 @@ class ImageJobStore:
                     row=db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone()
                 if row is not None and kind is not None and row["kind"] != kind:
                     row = None
-                return self._public(row) if row else {"id":ident,"state":"unknown"}
+                if row is None:
+                    return {"id":ident,"state":"unknown"}
+                job = self._public(row)
+                events = [dict(event) for event in db.execute(
+                    "SELECT at,message FROM job_events WHERE job_id=? ORDER BY seq", (ident,))]
+                if not events or events[0]["at"] > row["created"]:
+                    # Historical databases retained timestamps and the last phase only.
+                    history = [{"at": row["created"], "message": "创建任务（旧记录）"}]
+                    if row["started_at"]:
+                        history.append({"at": row["started_at"], "message": "开始执行"})
+                    if not events:
+                        history.append({"at": row["updated"], "message": row["phase"]})
+                    events = history + events
+                job["events"] = events
+                return job
             if session_id:
                 rows=db.execute("""SELECT jobs.*, c.request_id FROM chat_image_requests c
                     JOIN jobs ON jobs.id=c.job_id WHERE c.session_id=?
@@ -661,6 +690,7 @@ class ImageJobStore:
                 if chat and chat["source_id"]:
                     result["edited_previous"]=True
                 try:
+                    status("正在登记画廊图片")
                     gallery.register(self,name,source="chat" if chat else "studio",
                                      session_id=chat["session_id"] if chat else "",
                                      provider=result["provider"],model=response.get("model", ""),

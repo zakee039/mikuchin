@@ -12,7 +12,7 @@ from pathlib import Path
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("action", choices=("eligibility","reload"))
-    default_root=str(Path(__file__).resolve().parents[1]/"runtime"/"launcher-user-data")
+    default_root=str(Path(__file__).resolve().parents[1]/"user")
     # The Windows launcher passes an extended-length path to Supervisor.
     # Use exactly the same representation for the DPAPI entropy binding.
     if os.name=="nt" and not default_root.startswith("\\\\?\\"):

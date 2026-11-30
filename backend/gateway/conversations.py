@@ -116,9 +116,7 @@ class ConversationStore:
 
     @staticmethod
     def default_root():
-        if os.name == "nt":
-            return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "MikuchinNative"
-        return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "mikuchin-native"
+        return Path(__file__).resolve().parents[2] / "user"
 
     @contextmanager
     def _db(self):

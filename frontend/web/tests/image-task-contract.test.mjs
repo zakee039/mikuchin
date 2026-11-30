@@ -50,6 +50,8 @@ test("Edit appears for all four states, retry only on success/failed",()=>{
     ctx.updateTaskActions(row,{id:"source",state,error:state==="failed"?"timeout":""});
     const labels=actions.children.map(button=>button.label);
     assert.ok(labels.includes("编辑"),state);
+    assert.ok(labels.includes("日志"),state);
+    if (state !== "running") assert.equal(labels.indexOf("日志")+1,labels.indexOf("删除记录"));
     assert.equal(labels.includes("重试"),state==="success"||state==="failed",state);
   }
 });

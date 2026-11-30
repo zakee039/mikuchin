@@ -631,8 +631,21 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
         phase = event
         trace(event)
         stage({"connecting": "正在建立 API 连接",
-               "sending": "正在发送生图请求",
-               "request_sent": "等待服务商响应"}[event])
+               "sending": f"正在上传 {len(refs)} 张参考图" if refs else "正在发送生图请求",
+               "request_sent": (
+                   f"已发送 {len(refs)} 张参考图（{sum(len(raw) for raw, _, _ in refs):,} 字节），等待服务商返回生成结果"
+                   if refs else "请求已发出，等待服务商返回生成结果"
+               )}[event])
+
+    def report_transfer(label):
+        last = time.monotonic()
+        def update(total):
+            nonlocal last
+            now = time.monotonic()
+            if now - last >= 1:
+                stage(f"{label} · {total:,} 字节")
+                last = now
+        return update
 
     stage("正在建立 API 连接")
     trace("request_start")
@@ -644,8 +657,15 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                 trace("upload_" + upload_mode)
                 if upload_mode == "chunked":
                     boundary = "----MikuCamera" + str(uuid.uuid4())
+                    def upload():
+                        report = report_transfer("正在上传参考图请求体")
+                        total = 0
+                        for chunk in _multipart_chunks(params, refs, boundary):
+                            yield chunk
+                            total += len(chunk)
+                            report(total)
                     response = session.post(url, headers={**auth, "Content-Type": f"multipart/form-data; boundary={boundary}"},
-                                            data=_multipart_chunks(params, refs, boundary),
+                                            data=upload(),
                                             timeout=(connect_timeout, timeout_seconds), stream=True, allow_redirects=False)
                 else:
                     files = [("image[]", (f"ref-{i}.{ext}", raw, mime))
@@ -659,7 +679,8 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
             http_status = getattr(response, "status_code", None)
             trace("response_headers")
             phase = "response_body"
-            stage("正在接收 API 响应体")
+            stage(f"收到 HTTP {http_status} 响应头，正在接收响应体")
+            progress = report_transfer("正在接收 API 响应体")
             try:
                 if 300 <= response.status_code < 400:
                     raise ImageProviderError(
@@ -668,6 +689,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                 def count_response_bytes(value):
                     nonlocal received
                     received = value
+                    progress(value)
                 direct_image = response.ok and getattr(response, "headers", {}).get("Content-Type", "").lower().startswith("image/")
                 if direct_image:
                     image = _read_response(response, on_bytes=count_response_bytes, limit=_MAX_OUTPUT)
@@ -680,6 +702,8 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
             trace("response_body_complete")
             if not response.ok:
                 raise ImageProviderError(_provider_error(response, obj, secret=service["api_key"]))
+            if received:
+                stage(f"响应体接收完成 · {received:,} 字节")
             item = {}
             if direct_image:
                 pass
@@ -706,6 +730,8 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                     http_status = getattr(result, "status_code", None)
                     trace("download_headers")
                     phase = "download_body"
+                    stage(f"收到图片下载响应头 · HTTP {http_status}")
+                    download_progress = report_transfer("正在接收图片")
                     try:
                         if not result.ok or 300 <= result.status_code < 400:
                             raise ImageProviderError("could not download provider image")
@@ -713,6 +739,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                         for chunk in result.iter_content(65536):
                             total += len(chunk)
                             received = total
+                            download_progress(total)
                             if total > _MAX_OUTPUT:
                                 raise ImageProviderError("provider image exceeds 20 MB")
                             chunks.append(chunk)
@@ -720,6 +747,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                     finally:
                         result.close()
                     trace("download_complete")
+                    stage(f"图片接收完成 · {received:,} 字节")
     except requests.ConnectTimeout as exc:
         trace("network_error", error="ConnectTimeout")
         raise ImageProviderError(

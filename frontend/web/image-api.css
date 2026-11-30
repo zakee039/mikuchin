@@ -110,3 +110,9 @@
 .img-job-error-toggle:hover{text-decoration:underline}
 .img-job-error-toggle:focus-visible{outline:2px solid #39c5bb;outline-offset:2px;border-radius:3px}
 .img-job-error-text{margin:5px 0 2px;padding:8px 10px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto;border:1px solid var(--st-line-soft);border-radius:6px;color:var(--st-ink);background:var(--st-bg);user-select:text}
+#img-job-log{box-sizing:border-box;width:min(36rem,92vw);max-height:80dvh;padding:0;border:1px solid var(--st-line-soft);border-radius:12px;color:var(--st-ink);background:var(--st-bg)}
+#img-job-log::backdrop{background:#10182080}
+#img-job-log header{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--st-line-soft)}
+#img-job-log h3{margin:0}
+.img-job-log-body{padding:0 16px 14px;max-height:58dvh;overflow:auto}
+.img-job-log-body pre{font:inherit;font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}

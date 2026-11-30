@@ -19,6 +19,7 @@
 *.sqlite3-shm
 *.sqlite3-wal
 # Desktop build output
+/user/
 /frontend/launcher/node_modules/
 /frontend/launcher/dist/
 /frontend/launcher/portable/

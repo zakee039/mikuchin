@@ -37,8 +37,11 @@ extern "system" {
 }
 
 pub(crate) fn state_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into()))
-        .join("MikuchinNativeLauncher")
+    // Installed launchers without a configured backend keep setup preferences
+    // beside the executable until the project home is supplied.
+    let home = project_root().unwrap_or_else(|_| std::env::current_exe()
+        .expect("launcher executable path").parent().expect("launcher directory").to_owned());
+    home.join("user").join("launcher")
 }
 
 fn project_root() -> Result<PathBuf, String> {
@@ -146,8 +149,8 @@ fn normal_spec() -> Result<LaunchSpec, String> {
     }
     let spec = LaunchSpec {
         python: runtime.join(".venv/Scripts/python.exe"),
-        data_dir: runtime.join("launcher-user-data"),
-        config: Some(runtime.join("config").join(&prefs.model_config)),
+        data_dir: root.join("user"),
+        config: Some(root.join("user/config").join(&prefs.model_config)),
         idle_override: Some(prefs.idle_unload_s),
         root,
         engine: "strata",
@@ -604,7 +607,7 @@ fn describe_model_config(file: String, path: &Path, value: &Value) -> NativeMode
 }
 
 fn list_native_model_configs() -> Result<Vec<NativeModelConfig>, String> {
-    let folder = project_runtime_root()?.join("config");
+    let folder = project_root()?.join("user/config");
     let mut choices = Vec::new();
     for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -643,7 +646,7 @@ fn register_native_model_config(path: String) -> Result<NativeModelConfig, Strin
     let clean: String = stem.chars().take(55).map(|c|
         if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }
     ).collect();
-    let folder = project_runtime_root()?.join("config");
+    let folder = project_root()?.join("user/config");
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     for n in 1..=100 {
         let file = format!("import-{clean}-{n}.json");
@@ -789,7 +792,7 @@ fn save_native_preferences(
     state: State<'_, AppState>, incoming: NativePrefs,
 ) -> Result<NativePrefs, String> {
     if !native_prefs::valid_config_name(&incoming.model_config)
-        || !project_runtime_root()?.join("config").join(&incoming.model_config).is_file() {
+        || !project_root()?.join("user/config").join(&incoming.model_config).is_file() {
         return Err("请选择已注册的 Native 模型 JSON 配置".into());
     }
     if incoming.idle_unload_s > 86400 {
@@ -1041,10 +1044,10 @@ pub fn self_test() -> i32 {
         }
         let data_dir = std::env::temp_dir().join(format!("mikuchin-native-tauri-smoke-{}", std::process::id()));
         let spec = LaunchSpec {
-            root,
+            root: root.clone(),
             python: runtime.join(".venv/Scripts/python.exe"),
             data_dir: data_dir.clone(),
-            config: if full { Some(runtime.join("config/official-sm86-model-test.json")) } else { None },
+            config: if full { Some(root.join("user/config/official-sm86-model-test.json")) } else { None },
             idle_override: None,
             engine: if full { "strata" } else { "mock" },
             gateway_port,
@@ -1312,7 +1315,7 @@ mod tests {
 
     #[test]
     fn native_secret_storage_is_not_stable() {
-        assert!(state_dir().ends_with("MikuchinNativeLauncher"));
+        assert!(state_dir().ends_with("user/launcher"));
     }
 
     #[test]

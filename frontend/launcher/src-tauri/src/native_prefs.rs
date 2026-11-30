@@ -15,7 +15,7 @@ pub struct NativePrefs {
     // A deliberate unload is persistent: restart/startup/watchdog must not
     // silently bring the model (or its Native service stack) back.
     pub manual_unloaded: bool,
-    // Filename only, resolved inside the isolated Native runtime/config.
+    // Filename only, resolved inside the isolated Native user/config.
     pub model_config: String,
     pub idle_unload_s: u32,
     pub lan_access: bool,
@@ -69,7 +69,7 @@ pub fn read() -> Result<NativePrefs, String> {
 
 pub fn save(prefs: &NativePrefs) -> Result<(), String> {
     if !valid_config_name(&prefs.model_config) {
-        return Err("Native 模型配置必须是 runtime/config 下的 JSON 文件名".into());
+        return Err("Native 模型配置必须是 user/config 下的 JSON 文件名".into());
     }
     if prefs.idle_unload_s > 86400 {
         return Err("自动卸载时间必须在 0–86400 秒之间".into());

@@ -28,6 +28,7 @@
   let references = []; // Ordered uploads and server-backed reference assets.
   let reference = null; // First item for optional vision-to-prompt conversion.
   let working = false;
+  let importingReferences = false;
   const taskRecords = new Map();
   const taskRows = new Map();
   const taskNsfw = new Map();
@@ -43,6 +44,11 @@
   const activeDraftKey = "mikuchin-image-active-draft-v1";
 
   const model = () => catalog.find(m => m.id === current) || catalog[0];
+  function updateSubmitControls() {
+    const busy = working || importingReferences;
+    get("img-go").disabled = busy || !catalog.find(item => item.id === current)?.available;
+    get("img-ref-file").disabled = busy;
+  }
   const defaultSteps = (m) => Number(m?.steps || (m?.family === "sdxl" ? 28 : 8));
   function refreshLoras() {
     const select = get("img-lora");
@@ -181,9 +187,13 @@
       }
       const next = catalog.find(m => m.id === current && m.available) || catalog.find(m => m.available);
       select.disabled = !next;
-      get("img-go").disabled = !next;
-      if (!next) {get("img-hint").textContent = "未发现可用生图模型";return;}
+      if (!next) {
+        updateSubmitControls();
+        get("img-hint").textContent = "未发现可用生图模型";
+        return;
+      }
       current = next.id;
+      updateSubmitControls();
       select.value = current;
       suspendDraft = true;
       loadDraft(current);
@@ -273,9 +283,7 @@
     store.set("image-natural", get("img-natural").value); saveDraft();
   });
 
-  get("img-ref-file").onchange = async e => {
-    const picked = Array.from(e.target.files || []);
-    e.target.value = "";
+  async function importReferences(picked) {
     for (const file of picked.slice(0, Math.max(0, 8 - references.length))) {
       if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 5 * 1024 * 1024 || file.size < 1) {
         toast("warn", "不支持的参考图", "仅支持小于 5 MB 的 PNG、JPEG 或 WebP。", 4800);
@@ -298,6 +306,20 @@
     }
     reference = references[0] || null;
     refreshReferenceHint(); saveDraft();
+  }
+  get("img-ref-file").onchange = async e => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (!picked.length || working || importingReferences) return;
+    importingReferences = true;
+    updateSubmitControls();
+    try {
+      get("img-ref-hint").textContent = "正在处理参考图…";
+      await importReferences(picked);
+    } finally {
+      importingReferences = false;
+      updateSubmitControls();
+    }
   };
   get("img-ref-clear").onclick = () => {
     for (const item of references) URL.revokeObjectURL(item.objectUrl);
@@ -430,6 +452,10 @@
       const clock = row.querySelector(".img-job-timer");
       if (clock && Number.isFinite(job.started_at) && job.phase !== "排队等待执行")
         clock.textContent = "已运行 " + taskElapsed(job, now);
+      if (job.phase?.includes("等待服务商返回生成结果") && Number.isFinite(job.updated)) {
+        row.querySelector(".img-job-phase").textContent =
+          job.phase + " · 已等待 " + formatDuration(Math.max(0, now - job.updated * 1000));
+      }
     }
   }
   // One server-side task equals one compact row; images appear only at right.
@@ -772,6 +798,43 @@
     return data.deleted || 0;
   }
 
+  const logDialog = get("img-job-log");
+  let logRequest;
+  async function renderTaskLog(id) {
+    logRequest?.abort();
+    const request = new AbortController();
+    logRequest = request;
+    const body = logDialog.querySelector("pre");
+    try {
+      const res = await fetch("v1/mikuchin/image-jobs?id=" + encodeURIComponent(id),
+        {headers:headers(), cache:"no-store", signal:request.signal});
+      if (!res.ok) throw Error("HTTP " + res.status);
+      const job = await res.json();
+      if (request.signal.aborted) return;
+      if (job.state === "unknown") throw Error("记录不存在");
+      const lines = (job.events || []).map(event =>
+        new Date(event.at * 1000).toLocaleTimeString(language(), {hour12:false}) + "  " + event.message);
+      if (job.error) lines.push(taskErrorText(job.error));
+      for (const warning of [job.result?.gallery_warning, job.result?.upscale_warning])
+        if (warning) lines.push(warning);
+      body.textContent = lines.join("\n") || job.phase || "尚无日志";
+      logDialog.dataset.updated = String(job.updated);
+    } catch (error) {
+      if (!request.signal.aborted) body.textContent = "读取任务日志失败：" + error.message;
+    } finally {
+      if (logRequest === request) logRequest = null;
+    }
+  }
+  function openTaskLog(id) {
+    logDialog.dataset.jobId = id;
+    delete logDialog.dataset.updated;
+    logDialog.querySelector("p").textContent = id;
+    logDialog.querySelector("pre").textContent = "正在读取日志…";
+    logDialog.showModal();
+    void renderTaskLog(id);
+  }
+  logDialog.addEventListener("close", () => logRequest?.abort());
+
   function updateTaskActions(row, job) {
     const actions = row.querySelector(".img-job-ops");
     if (actions.dataset.state === job.state) return;
@@ -783,6 +846,8 @@
       actions.append(taskAction("重试", () => void retryTask(job)));
     if (job.state === "failed" && job.error)
       actions.append(taskAction("复制错误", () => void copyTaskError(job.error)));
+    if (!job.id.startsWith("pending-"))
+      actions.append(taskAction("日志", () => openTaskLog(job.id)));
     if (activeJob(job)) return;
     actions.append(taskAction("删除记录", async () => {
       if (!confirm("仅删除这条任务记录，生成图片仍保留在画廊。继续吗？")) return;
@@ -918,6 +983,12 @@
         }
       }
       renderTaskRows();
+      if (logDialog.open && !logRequest) {
+        const id = logDialog.dataset.jobId;
+        if (String(taskRecords.get(id)?.updated) !== logDialog.dataset.updated)
+          void renderTaskLog(id);
+      }
+      tickTaskTimers();
       void tryRestoreDraft();
     } catch (_error) {
       if (!taskRecords.size) get("img-job-list").textContent =
@@ -947,7 +1018,7 @@
 
   get("img-form").onsubmit = async ev => {
     ev.preventDefault();
-    if (working) return;
+    if (working || importingReferences) return;
     const prompt = get("img-positive").value.trim() || get("img-natural").value.trim();
     if (!prompt) {
       toast("warn", "没有生图描述", "请先填写 Positive Prompt 或自然语言描述。");
@@ -959,7 +1030,7 @@
       return;
     }
     working = true;
-    get("img-go").disabled = true;
+    updateSubmitControls();
     get("img-task-error").hidden = true;
     get("img-hint").textContent = "正在保存完整参数与参考图…";
     try {
@@ -982,7 +1053,7 @@
       toast("error", "提交失败", message, 8500);
     } finally {
       working = false;
-      get("img-go").disabled = !catalog.find(item=>item.id===current)?.available;
+      updateSubmitControls();
       refreshReferenceHint();
     }
   };

@@ -185,9 +185,9 @@ class SupervisorTest(unittest.TestCase):
                 NativeSupervisor(data_dir=ROOT.parent/"mikuchin-old"/"chat",api_key="isolated-test-token")
             # The production data directory is now nested inside the Native
             # source tree, not inside the archived old-mixed deployment.
-            accepted = NativeSupervisor(data_dir=ROOT/"runtime"/"launcher-user-data",
+            accepted = NativeSupervisor(data_dir=ROOT/"user",
                                         api_key="isolated-test-token")
-            self.assertEqual(accepted.data_dir, ROOT/"runtime"/"launcher-user-data")
+            self.assertEqual(accepted.data_dir, ROOT/"user")
 
     def test_occupied_port_fails_closed_without_touching_listener(self):
         with tempfile.TemporaryDirectory() as d, socket.socket() as listener:

@@ -10,7 +10,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $DataDir) { $DataDir = Join-Path $RuntimeRoot 'launcher-user-data' }
+if (-not $DataDir) { $DataDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'user' }
 $engine = Join-Path $RuntimeRoot 'image-engines\sd-cli\sd-cli.exe'
 $esrgan = Join-Path $RuntimeRoot 'image-engines\esrgan\realesrgan-ncnn-vulkan.exe'
 $esrganModels = Join-Path $RuntimeRoot 'image-engines\esrgan\models'

@@ -46,9 +46,9 @@ def main():
     parser.add_argument("--lora", default="none")
     parser.add_argument("--data-dir", default=str(RUNTIME / "native-real-image-smoke-20261120"))
     args = parser.parse_args()
-    source = RUNTIME / "launcher-user-data" / "images" / "config" / "native-local-images.json"
+    source = ROOT / "user" / "images" / "config" / "native-local-images.json"
     target_dir = Path(args.data_dir).resolve()
-    if target_dir == RUNTIME / "launcher-user-data":
+    if target_dir == ROOT / "user":
         parser.error("smoke test must not use the Native launcher's main data directory")
     target = target_dir / "images" / "config" / "native-local-images.json"
     if not source.is_file():
@@ -58,7 +58,7 @@ def main():
     key = secrets.token_urlsafe(40)
     env = dict(os.environ)
     env["MIKUCHIN_GATEWAY_API_KEY"] = key
-    config = RUNTIME / "config" / "official-sm86-model-test.json"
+    config = ROOT / "user" / "config" / "official-sm86-model-test.json"
     cmd = [sys.executable, "-u", "-B", "-m", "backend.gateway.supervisor",
            "--engine", "strata", "--config", str(config),
            "--data-dir", str(target_dir), "--gateway-port", "15249",

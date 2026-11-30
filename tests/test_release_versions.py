@@ -66,7 +66,6 @@ class ReleaseVersionTests(unittest.TestCase):
 
     def test_about_page_loads_versions_before_app(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertIn('src="web/versions.js?v='+self.main+'"', html)
         self.assertLess(html.index("web/versions.js"), html.index("web/app.js"))
         app = (WEB / "app.js").read_text(encoding="utf-8")
         for key in ("main", "launcher", "android"):
@@ -78,6 +77,7 @@ class ReleaseVersionTests(unittest.TestCase):
         gateway=(ROOT/"backend/gateway/app.py").read_text(encoding="utf-8")
         pins=re.findall(r'"official_polystrata_release": "(v\d+\.\d+\.\d+-poly\.\d+)"',gateway)
         self.assertEqual(len(pins),1)
+        self.assertIn(f'src="web/versions.js?v={self.main}-{pins[0]}"', html)
         self.assertIn('polystrata: "'+pins[0]+'"', (WEB/"versions.js").read_text(encoding="utf-8"))
         for label in ("Main program version", "Desktop launcher version",
                       "Android client version"):
@@ -115,7 +115,9 @@ class ReleaseVersionTests(unittest.TestCase):
             self.assertIn("simplexai-labs/PolyStrata.git", modules)
             release_doc = (ROOT / f"docs/RELEASE_{self.manifest['release']}.md").read_text(
                 encoding="utf-8")
-            self.assertIn("v0.1.45-poly.10", release_doc)
+            engine = dict(re.findall(r'^  (polystrata): "([^"]+)",', (WEB/"versions.js").read_text(),
+                                     flags=re.M))["polystrata"]
+            self.assertIn(engine, release_doc)
         else:
             # Historical old-mixed architecture used a vendored engine.
             upstream = json.loads((ROOT / "backend/polystrata/manager/package.json")

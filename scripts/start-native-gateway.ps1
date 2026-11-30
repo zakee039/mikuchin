@@ -13,7 +13,12 @@ $runtime=Join-Path $root 'runtime'
 $python=Join-Path $runtime '.venv\Scripts\python.exe'
 if(-not(Test-Path $python)){throw "Isolated Python not found: $python"}
 Push-Location $root
+$previousDataDir = $env:MIKUCHIN_NATIVE_DATA_DIR
 try {
+  if (-not $previousDataDir) { $env:MIKUCHIN_NATIVE_DATA_DIR = Join-Path $runtime 'native-user-data' }
   & $python -B -m backend.gateway.app --host 127.0.0.1 --port $Port --upstream-port $OfficialPort
   if ($LASTEXITCODE -ne 0) {throw "Gateway exited with status $LASTEXITCODE"}
-} finally {Pop-Location}
+} finally {
+  $env:MIKUCHIN_NATIVE_DATA_DIR = $previousDataDir
+  Pop-Location
+}

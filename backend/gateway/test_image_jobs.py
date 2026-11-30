@@ -71,6 +71,14 @@ class ImageTaskTest(unittest.TestCase):
         store.execute_claimed(*claimed)
         finished=store.listing(created["id"])
         self.assertEqual(finished["state"],"success")
+        events = ImageJobStore(self.root).listing(created["id"])["events"]
+        self.assertEqual([e["message"] for e in events], ["排队等待执行", "准备请求提供商",
+            "调用图像 API", "测试生成中", "正在登记画廊图片", "生成完成"])
+        self.assertNotIn("events", store.listing()["jobs"][0])
+        self.assertEqual(store.listing(created["id"], session_id="0"*32)["state"], "unknown")
+        store.delete(created["id"])
+        with store._db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM job_events").fetchone()[0], 0)
         self.assertIsNotNone(finished["started_at"])
         self.assertLess(time.time()-finished["started_at"],5)
         self.assertLess(finished["elapsed_s"],5)

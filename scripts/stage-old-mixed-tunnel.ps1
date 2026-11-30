@@ -2,7 +2,7 @@
 # No plaintext token output. Never activate two connectors simultaneously.
 $ErrorActionPreference='Stop'
 $old=Join-Path $env:LOCALAPPDATA 'Mikuchin'
-$native=Join-Path $env:LOCALAPPDATA 'MikuchinNativeLauncher'
+$native=Join-Path (Split-Path $PSScriptRoot -Parent) 'user\launcher'
 $source=Join-Path $old 'cf-tunnel-token.dpapi'
 $destination=Join-Path $native 'native-cf-tunnel-token.dpapi'
 $legacyPrefs=Get-Content (Join-Path $old 'settings.json') -Raw -Encoding UTF8|ConvertFrom-Json

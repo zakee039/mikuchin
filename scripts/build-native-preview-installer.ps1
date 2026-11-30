@@ -29,12 +29,12 @@ if activity['running'] or lock['busy'] or pending:raise SystemExit(10)
 '@
 Push-Location $root
 try {
-    $env:MIKUCHIN_NATIVE_DATA_DIR=Join-Path $runtime 'launcher-user-data'
+    $env:MIKUCHIN_NATIVE_DATA_DIR=Join-Path $root 'user'
     $checker | & $python -B - 2>&1 | ForEach-Object { Write-Host $_ }
     if($LASTEXITCODE -ne 0){throw 'Image jobs or GPU lease busy: installer build cancelled'}
 } finally { Remove-Item Env:\MIKUCHIN_NATIVE_DATA_DIR -ErrorAction SilentlyContinue; Pop-Location }
 Add-Type -AssemblyName System.Security
-$keyFile=Join-Path $env:LOCALAPPDATA 'MikuchinNativeLauncher\api-key.dpapi'
+$keyFile=Join-Path $root 'user\launcher\api-key.dpapi'
 $secret=[Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($keyFile),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
 try {
     $headers=@{Authorization='Bearer '+[Text.Encoding]::UTF8.GetString($secret)}

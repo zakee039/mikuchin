@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
 <link rel="stylesheet" href="web/app.css?v=20261126-chat-api">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
-<link rel="stylesheet" href="web/image-api.css?v=20261126-error-category">
+<link rel="stylesheet" href="web/image-api.css?v=20261129-job-log">
 <link rel="stylesheet" href="web/gallery.css?v=20261119-instant-swipe">
 <link rel="stylesheet" href="web/chat-image-viewer.css?v=20261121-fullscreen-floating">
 <script>
@@ -796,7 +796,7 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.5.3-v0.2.20-poly.5"></script>
+<script src="web/versions.js?v=0.5.4-v0.2.20-poly.5"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
 <script src="web/native-tool-client.js?v=20261126-error-category"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
@@ -807,7 +807,11 @@
 <script src="web/auth-images.js?v=20261120-secure-image-blob"></script>
 <script src="web/chat-image-viewer.js?v=20261121-readonly"></script>
 <script src="web/reference-normalize.js?v=20261121-reference-normalize"></script>
-<script src="web/image-studio.js?v=20261126-error-category"></script>
+<dialog id="img-job-log" aria-labelledby="img-job-log-title">
+  <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
+  <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
+</dialog>
+<script src="web/image-studio.js?v=20261129-job-log"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
 <script src="web/i18n-data.js?v=20261126-chat-discovery"></script>

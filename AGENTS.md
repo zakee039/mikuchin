@@ -1,5 +1,11 @@
 # Mikuchin 版本与发布规则（仓库级指令）
 
+## 2026-11-30 v0.5.4 用户目录与生图日志
+
+- 正式 Native 用户数据根为项目的 `user/`。会话库、角色卡、画廊、参考图、API 设置及任务日志均随此目录保存。模型配置在 `user/config/`，启动器偏好与 DPAPI 凭据在 `user/launcher/`。整个目录受 Git 忽略。下文旧运行目录仅供追溯。
+- Python、CUDA、引擎可执行文件和构建产物继续使用 `runtime/`。旧布局通过 `scripts/migrate-user-data.py` 在启动器安全退出后一次迁移。Windows SM86 引擎的 cuBLAS 依赖由 `scripts/stage-native-cuda-libraries.ps1` 从私有 runtime 部署到引擎同目录。
+- 每项任务的时间线由 Worker 和 SQLite 记录。API 请求本地写完后只能报告等待生成结果，真实响应头、传输字节和失败原因分别记录。继续执行单次收费请求与原有幂等约束。
+
 ## 2026-11-26 PolyStrata v0.2.20-poly.5 正式切换（引擎新 pin，覆盖旧引擎 pin 记录）
 
 - 用户明确授权直接在 `main` 升级，不新建分支。官方子模块现锁定 `v0.2.20-poly.5` / `d62dfacbe185dfbb447e79c5fb1091ae189afc64`，官方源码零修改；产品仍为 0.5.2，原 GitHub `v0.5.2` tag/release 不动。
