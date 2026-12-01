@@ -23,7 +23,7 @@ import time
 from collections import defaultdict, deque
 from pathlib import Path
 
-from .image_jobs import ImageJobStore
+from .image_jobs import ImageJobStore, image_db_gate
 from .worker import singleton_lock
 from .gpu_gate import read_state
 from .admin_control import ControlServer
@@ -152,8 +152,19 @@ class NativeSupervisor:
     def _launch(self, role):
         logs = self.data_dir / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        # A single append-only log per component keeps only local diagnostics.
-        handle = (logs / (role + ".log")).open("a", encoding="utf-8")
+        # Rotate only before opening a child log; never rename an active
+        # Windows stdout handle. Preserve the last three incident logs.
+        log_path = logs / (role + ".log")
+        if log_path.exists() and log_path.stat().st_size >= 32*1024*1024:
+            try:
+                for index in (3, 2):
+                    previous = log_path.with_suffix(".log." + str(index-1))
+                    if previous.exists():
+                        previous.replace(log_path.with_suffix(".log." + str(index)))
+                log_path.replace(log_path.with_suffix(".log.1"))
+            except OSError:
+                LOG.warning("Could not rotate %s log; continuing append", role)
+        handle = log_path.open("a", encoding="utf-8")
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
             child = subprocess.Popen(self._args(role), cwd=str(ROOT), env=self._environment(),
@@ -278,7 +289,7 @@ class NativeSupervisor:
             raw_path = str(jobs)
             if os.name == "nt" and raw_path.startswith("\\\\?\\") and len(raw_path)>6 and raw_path[5:7]==":\\":
                 uri_path = Path(raw_path[4:])
-            with contextlib.closing(sqlite3.connect(f"{uri_path.as_uri()}?mode=ro", uri=True, timeout=.4)) as db:
+            with image_db_gate(jobs, .4), contextlib.closing(sqlite3.connect(f"{uri_path.as_uri()}?mode=ro", uri=True, timeout=.4)) as db:
                 row = db.execute("""SELECT count(*) FROM jobs
                     WHERE state IN ('queued','working','running')""").fetchone()
                 if row[0]:

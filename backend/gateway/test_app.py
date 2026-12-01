@@ -23,14 +23,14 @@ try:
     from .app import GatewayServer
     from .conversations import ConversationStore
     from .characters import CharacterStore
-    from .image_jobs import ImageJobStore
+    from .image_jobs import ImageJobStore, image_db_gate
     from . import gallery
 except ImportError:
     import app as gateway_app
     from app import GatewayServer
     from conversations import ConversationStore
     from characters import CharacterStore
-    from image_jobs import ImageJobStore
+    from image_jobs import ImageJobStore, image_db_gate
     import gallery
 
 
@@ -174,6 +174,18 @@ class GatewayContract(unittest.TestCase):
         self.assertFalse(state["image_worker_ready"])
         self.assertEqual(state["native_image_jobs"]["phase"], "unknown")
         self.assertEqual(state["active_inference_requests"], 0)
+
+    def test_health_returns_degraded_promptly_while_image_db_gate_held(self):
+        with image_db_gate(self.images.path):
+            start = time.monotonic()
+            status, payload = self.request("GET", "/health")
+            self.assertLess(time.monotonic()-start, 1.2)
+            self.assertEqual(status, 200)
+            self.assertIn("image_job_store", json.loads(payload)["degraded_components"])
+            status, payload = self.request("GET", "/internal/live")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)["status"], "ok")
+            self.assertEqual(self.request("GET", "/internal/live", key="")[0], 401)
 
     def test_health_and_native_models_endpoint(self):
         status, data = self.request("GET", "/health")

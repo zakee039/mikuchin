@@ -15,7 +15,13 @@
     const label=document.createElement('span');label.className='mk-dropdown-label';
     const arrow=document.createElement('span');arrow.className='mk-dropdown-arrow';arrow.textContent='⌄';
     button.append(label,arrow);wrap.appendChild(button);
-    function sync(){const opt=select.selectedOptions[0];label.textContent=opt?.textContent||'—';button.disabled=select.disabled;wrap.hidden=select.hidden;}
+    function sync(){
+      const opt=select.selectedOptions[0];
+      const text=opt?.textContent||'—';
+      if(label.textContent!==text)label.textContent=text;
+      button.disabled=select.disabled;wrap.hidden=select.hidden;
+      if(opened?.button===button)close();
+    }
     function show(){
       if(button.disabled)return;
       if(opened?.button===button){close();return;}close();
@@ -26,7 +32,15 @@
         item.setAttribute('role','option');item.setAttribute('aria-selected',String(index===select.selectedIndex));
         item.disabled=option.disabled;item.textContent=option.textContent;
         if(index===select.selectedIndex)item.classList.add('selected');
-        item.onclick=()=>{select.selectedIndex=index;select.dispatchEvent(new Event('change',{bubbles:true}));sync();close();button.focus();};
+        item.onclick=()=>{
+          // A catalog refresh can reorder the options while the menu is open.
+          // Resolve the stable value, never the old positional index.
+          const live=[...select.options].find(o=>o.value===option.value&&!o.disabled);
+          if(!live||select.disabled){close();return;}
+          select.value=live.value;
+          select.dispatchEvent(new Event('change',{bubbles:true}));
+          sync();close();button.focus();
+        };
         menu.appendChild(item);
       });
       document.body.append(menu);
@@ -51,7 +65,8 @@
       }
     };
     select.addEventListener('change',sync);
-    new MutationObserver(sync).observe(select,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','label']});
+    select.addEventListener('mikuchin-select-sync',sync);
+    new MutationObserver(sync).observe(select,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','label','selected']});
     widgets.set(select,{sync,button});sync();
   }
   document.addEventListener('click',e=>{if(opened&&!opened.menu.contains(e.target)&&!opened.button.contains(e.target))close();},true);

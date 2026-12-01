@@ -6,6 +6,11 @@
 - 正式入口为 `runtime/tauri-target/debug/mikuchin.exe`，用户数据保存在 `user/`。旧版迁移工具、旧模型测试配置和预览构建入口已移除。测试使用 `backend/gateway`、`tests` 及前端各自的测试目录。
 
 
+## 2026-12-01 v0.5.6 stability and model selection
+
+- Main/Launcher/Android 0.5.6 (506); official engine remains v0.2.20-poly.6. Windows image-job DB uses SQLite DELETE journal and OS-held transaction gate; preserve concurrent provider execution, billing idempotency and safe stop. Health DB probes have short timeouts; no automatic replay.
+- Image Studio uses one selected profile ID for dropdown label, draft restoration, historical task editing and request submission. Programmatic select changes notify display without triggering a draft mutation. See docs/NATIVE_IMAGE_DB_STABILITY_2026-12-01.md and docs/RELEASE_v0.5.6.md.
+
 ## 2026-11-30 v0.5.4 用户目录与生图日志
 
 - 正式 Native 用户数据根为项目的 `user/`。会话库、角色卡、画廊、参考图、API 设置及任务日志均随此目录保存。模型配置在 `user/config/`，启动器偏好与 DPAPI 凭据在 `user/launcher/`。整个目录受 Git 忽略。下文旧运行目录仅供追溯。

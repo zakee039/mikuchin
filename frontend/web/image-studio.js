@@ -43,7 +43,19 @@
   let draftWrites = Promise.resolve();
   const activeDraftKey = "mikuchin-image-active-draft-v1";
 
-  const model = () => catalog.find(m => m.id === current) || catalog[0];
+  const model = () => catalog.find(m => m.id === current);
+  // The native select is authoritative; updating .value does not trigger
+  // a DOM mutation or change event. Notify the display only (no draft save).
+  function syncSelect(select) {
+    select.dispatchEvent(new Event("mikuchin-select-sync"));
+  }
+  function setCurrentModel(id) {
+    current = id;
+    const select = get("img-model");
+    select.value = id;
+    syncSelect(select);
+    updateSubmitControls();
+  }
   function updateSubmitControls() {
     const busy = working || importingReferences;
     get("img-go").disabled = busy || !catalog.find(item => item.id === current)?.available;
@@ -64,6 +76,7 @@
     if (!supported || !loraCatalog.some(l => l.id === chosenLora && l.available)) chosenLora = "none";
     select.value = chosenLora;
     select.disabled = !supported;
+    syncSelect(select);
     get("img-lora-hint").textContent = !supported ?
       tr("当前模型不支持 Qwen LoRA。", "Qwen LoRAs are not supported by this model.", "このモデルはQwen LoRAに対応していません。") :
       tr("仅影响本页生图；LoRA 强度固定 1.0，Qwen Turbo 8 步效果可能因 LoRA 而异。",
@@ -155,11 +168,15 @@
   }
   function selectModel(id) {
     if (id === current) return;
+    if (!catalog.some(item => item.id === id && item.available)) {
+      setCurrentModel(current);
+      return;
+    }
     const old = pickFields();
     const oldName = model()?.name || "前一个模型";
     suspendDraft = true;
     saveDraft();
-    current = id;
+    setCurrentModel(id);
     store.set("image-profile", id);
     loadDraft(id, old, oldName);
     suspendDraft = false;
@@ -192,9 +209,7 @@
         get("img-hint").textContent = "未发现可用生图模型";
         return;
       }
-      current = next.id;
-      updateSubmitControls();
-      select.value = current;
+      setCurrentModel(next.id);
       suspendDraft = true;
       loadDraft(current);
       suspendDraft = false;
@@ -339,9 +354,7 @@
     store.set("image-lora", "none");
     const first = catalog.find(item => item.available);
     if (first) {
-      current = first.id;
-      get("img-model").value = current;
-      get("img-model").dispatchEvent(new Event("change", {bubbles:true}));
+      setCurrentModel(first.id);
     }
     sourceModel = null;
     loadDraft(current);
@@ -590,8 +603,7 @@
     try {
       const target = catalog.find(x => x.id === req.strata_image_profile);
       if (!target) throw Error("原生图服务已不在当前配置中，无法完整恢复该任务");
-      current=target.id;
-      get("img-model").value=current;
+      setCurrentModel(target.id);
       const match = /^(\d+)x(\d+)$/.exec(req.size || "");
       drafts[current] = {
         positive:req.positive_prompt ?? req.prompt ?? "", negative:req.negative_prompt || "",
@@ -1019,6 +1031,10 @@
   get("img-form").onsubmit = async ev => {
     ev.preventDefault();
     if (working || importingReferences) return;
+    if (!model()?.available || get("img-model").value !== current) {
+      toast("warn", "生图模型未就绪", "请选择一个可用的生图服务后再提交。");
+      return;
+    }
     const prompt = get("img-positive").value.trim() || get("img-natural").value.trim();
     if (!prompt) {
       toast("warn", "没有生图描述", "请先填写 Positive Prompt 或自然语言描述。");

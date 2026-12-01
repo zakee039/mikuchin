@@ -9,6 +9,9 @@ Local GPU/4x and gallery mutation are deliberately separate future adapters.
 from __future__ import annotations
 
 import base64
+import contextlib
+import logging
+import os
 import hashlib
 import io
 import json
@@ -41,6 +44,50 @@ FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_pro
                    "strata_lora_id", "strata_denoise_strength"))
 
 
+LOG = logging.getLogger("mikuchin.image-jobs")
+DB_TIMEOUT = 5.0
+HEALTH_DB_TIMEOUT = 0.15
+
+
+@contextlib.contextmanager
+def image_db_gate(path, timeout=DB_TIMEOUT):
+    """Serialize short SQLite transactions across Gateway, Worker and Supervisor.
+
+    Separate OS-held lock file; never hold it while calling a paid provider.
+    Process exit releases the lock. Never remove the lock file while running.
+    """
+    deadline = time.monotonic() + timeout
+    lock_path = Path(path).with_name("native-image-db.lock")
+    with lock_path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            def acquire():
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            def release():
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            def acquire():
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            def release():
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        while True:
+            try:
+                acquire()
+                break
+            except OSError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise sqlite3.OperationalError("image database admission timeout") from None
+                time.sleep(min(.01, remaining))
+        try:
+            yield
+        finally:
+            release()
+
+
 class ImageJobStore:
     def __init__(self, root, *, embedded_worker=False):
         self.root = Path(root).resolve()
@@ -55,6 +102,14 @@ class ImageJobStore:
             self.queue = Queue()
         self._provider = providers.generate
         with self._db() as db:
+            # SQLite WAL has repeatedly returned SQLITE_PROTOCOL on Windows.
+            # A serialized rollback journal avoids the WAL shared-memory
+            # locking protocol. SQLite migrates/checkpoints the old WAL itself;
+            # never delete WAL/SHM files or replay jobs manually.
+            if os.name == "nt":
+                mode = db.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+                if mode.lower() != "delete":
+                    raise sqlite3.OperationalError("image database journal migration failed")
             db.executescript("""
             CREATE TABLE IF NOT EXISTS jobs(
                 id TEXT PRIMARY KEY,kind TEXT NOT NULL DEFAULT 'generate',
@@ -94,11 +149,14 @@ class ImageJobStore:
                 pid INTEGER NOT NULL, updated REAL NOT NULL
             );
             """)
-            db.execute("PRAGMA journal_mode=WAL")
+            if os.name != "nt":
+                db.execute("PRAGMA journal_mode=WAL")
 
-    def worker_healthy(self):
-        with self._db() as db:
-            row = db.execute("SELECT updated FROM worker_status WHERE singleton=1").fetchone()
+    def worker_healthy(self, db=None, *, timeout=DB_TIMEOUT):
+        if db is None:
+            with self._db(timeout=timeout) as conn:
+                return self.worker_healthy(conn)
+        row = db.execute("SELECT updated FROM worker_status WHERE singleton=1").fetchone()
         return bool(row and time.time() - row["updated"] < 4)
 
     def worker_pid(self):
@@ -111,9 +169,9 @@ class ImageJobStore:
             row = db.execute("SELECT updated FROM worker_status WHERE singleton=1").fetchone()
         return row["updated"] if row else 0.0
 
-    def activity(self):
+    def activity(self, *, timeout=DB_TIMEOUT):
         """Cheap, privacy-safe snapshot for the Tauri/Gateway monitor."""
-        with self._db() as db:
+        with self._db(timeout=timeout) as db:
             counts = dict(db.execute(
                 "SELECT state, COUNT(*) FROM jobs WHERE state IN ('running', 'draft') GROUP BY state"
             ).fetchall())
@@ -125,8 +183,7 @@ class ImageJobStore:
                 "phase": first["phase"][:120] if first else ""}
 
     def heartbeat(self):
-        import os
-        with self._db() as db:
+        with self._db(timeout=.5) as db:
             db.execute("""INSERT INTO worker_status(singleton,pid,updated)
                 VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET
                 pid=excluded.pid,updated=excluded.updated""",(os.getpid(),time.time()))
@@ -166,19 +223,28 @@ class ImageJobStore:
                     return row["id"], request
             return None
 
-    def _db(self):
-        class Context:
-            def __init__(self, db_path):
-                self.conn = sqlite3.connect(db_path, timeout=15)
-                self.conn.row_factory = sqlite3.Row
-                self.conn.execute("PRAGMA busy_timeout=15000")
-            def __enter__(self): return self.conn
-            def __exit__(self, kind, exc, tb):
-                try:
-                    if kind: self.conn.rollback()
-                    else: self.conn.commit()
-                finally: self.conn.close()
-        return Context(self.path)
+    @contextlib.contextmanager
+    def _db(self, *, timeout=DB_TIMEOUT):
+        deadline = time.monotonic() + timeout
+        if not self.lock.acquire(timeout=timeout):
+            raise sqlite3.OperationalError("image database local admission timeout")
+        try:
+            with image_db_gate(self.path, max(0, deadline-time.monotonic())):
+                remaining = max(.001, deadline-time.monotonic())
+                with contextlib.closing(sqlite3.connect(self.path, timeout=remaining)) as conn:
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("PRAGMA busy_timeout=%d" % max(1, int(remaining*1000)))
+                    try:
+                        yield conn
+                        conn.commit()
+                    except BaseException as exc:
+                        conn.rollback()
+                        if isinstance(exc, sqlite3.Error):
+                            LOG.warning("Image SQLite operation failed: %s (%s)",
+                                        type(exc).__name__, getattr(exc, "sqlite_errorname", "unknown"))
+                        raise
+        finally:
+            self.lock.release()
 
     @staticmethod
     def _public(row):
@@ -386,7 +452,7 @@ class ImageJobStore:
                 (image_id,)).fetchone()
             if existing is not None:
                 return {**self._public(existing),"already_submitted":True}
-            if not self.embedded_worker and not self.worker_healthy():
+            if not self.embedded_worker and not self.worker_healthy(db):
                 raise ValueError("独立 Image Worker 尚未就绪")
             if not local_images.upscaler_ready(self):
                 raise ValueError("本地 4× 超分引擎尚未配置")
@@ -435,7 +501,7 @@ class ImageJobStore:
                     return {"id":existing["job_id"],"state":"unknown","request_id":request_id,
                             "already_submitted":True}
                 return {**self._public(row),"request_id":request_id,"already_submitted":True}
-            if not self.embedded_worker and not self.worker_healthy():
+            if not self.embedded_worker and not self.worker_healthy(db):
                 raise ValueError("独立 Image Worker 尚未就绪，无法提交图像任务")
             if db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0] >= MAX_PENDING:
                 raise ValueError("image request queue is full")
@@ -579,7 +645,7 @@ class ImageJobStore:
                     return self._insert(db,prepared,"draft")
             if action in ("activate","retry",None):
                 with self._db() as db:
-                    if not self.embedded_worker and not self.worker_healthy():
+                    if not self.embedded_worker and not self.worker_healthy(db):
                         raise ValueError("独立 Image Worker 尚未就绪，无法提交收费任务")
                     count=db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0]
                     if count >= MAX_PENDING: raise ValueError("image request queue is full")

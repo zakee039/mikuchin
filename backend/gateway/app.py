@@ -28,7 +28,7 @@ try:
     from .characters import CharacterStore, card_from_tavern
     from .workflows import WorkflowRuntime
     from .lore import search_sources
-    from .image_jobs import ImageJobStore
+    from .image_jobs import ImageJobStore, HEALTH_DB_TIMEOUT
     from . import image_providers, chat_providers
     from . import gallery
     from . import local_images
@@ -41,7 +41,7 @@ except ImportError:  # unittest discover -s backend/gateway imports app as a top
     from characters import CharacterStore, card_from_tavern
     from workflows import WorkflowRuntime
     from lore import search_sources
-    from image_jobs import ImageJobStore
+    from image_jobs import ImageJobStore, HEALTH_DB_TIMEOUT
     import image_providers
     import chat_providers
     import gallery
@@ -128,6 +128,15 @@ class GatewayServer(ThreadingHTTPServer):
                                      if tool_calling_enabled is None
                                      else bool(tool_calling_enabled))
 
+    def handle_error(self, request, client_address):
+        # Health probes or disconnected clients can close their socket before
+        # a reply. Do not flood the log with normal Windows reset tracebacks.
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
+
     def server_close(self):
         if self.chat_turns is not None:
             self.chat_turns.close()
@@ -157,6 +166,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if len(path) > 100:
             path = "{other}"
         status = str(args[1]) if len(args) >= 2 else "unknown"
+        # High-frequency successful polls are not useful incident evidence.
+        if self.command == "GET" and status == "200" and path in (
+                "/health", "/metrics", REQUEST_MONITOR, IMAGE_JOBS):
+            return
         LOG.info("client=%s method=%s path=%s status=%s",
                  self.client_address[0], self.command, path, status)
 
@@ -274,11 +287,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if path == SESSIONS or path.startswith(SESSIONS + "/") or path in (SAMPLING_DEFAULT, UI_LANGUAGE):
             self._handle_private("GET", path)
             return
+        if path == "/internal/live":
+            self._json(200, {"status": "ok", "component": "mikuchin-gateway"})
+            return
         if path == "/health":
             upstream_health = {}
             try:
                 conn = http.client.HTTPConnection(self.server.upstream_host,
-                                                  self.server.upstream_port, timeout=2)
+                                                  self.server.upstream_port, timeout=.6)
                 try:
                     conn.request("GET", "/health", headers={
                         "Authorization": "Bearer " + self.server.upstream_key})
@@ -302,8 +318,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 except Exception:
                     degraded_components.append("image_catalog")
                 try:
-                    worker_ready = self.server.image_jobs.worker_healthy()
-                    image_activity = self.server.image_jobs.activity()
+                    worker_ready = self.server.image_jobs.worker_healthy(timeout=HEALTH_DB_TIMEOUT)
+                    image_activity = self.server.image_jobs.activity(timeout=HEALTH_DB_TIMEOUT)
                 except Exception:
                     degraded_components.append("image_job_store")
             if not worker_ready:
