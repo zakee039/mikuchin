@@ -4,7 +4,7 @@
 (() => {
   const get = (id) => document.getElementById(id);
   const imageSizes = window.MikuchinImageSizes;
-  const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed"];
+  const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed", "auto_retry"];
   const ids = Object.fromEntries(fields.map(k => [k, `img-${k.replaceAll("_", "-")}`]));
   const standardPicker = get("img-standard-size");
   for (const item of imageSizes.standard)
@@ -84,7 +84,7 @@
          "画像ページ専用 · LoRA強度 1.0 · Turbo 8ステップでは効果が異なる場合があります。");
     store.set("image-lora", chosenLora);
   }
-  const pickFields = () => Object.fromEntries(fields.map(k => [k, get(ids[k]).value]));
+  const pickFields = () => ({...Object.fromEntries(fields.map(k => [k, get(ids[k]).value])),retry_timeout:get("img-retry-timeout").checked});
   const cleanDraft = d => Object.fromEntries(fields.map(k => [k, typeof d?.[k] === "string" ? d[k] : ""]));
   function saveDraft() {
     if (!current) return;
@@ -107,7 +107,7 @@
       standard_size: inherited.standard_size || "", custom_width: inherited.custom_width || "",
       custom_height: inherited.custom_height || "",
       upscale: selected?.family === "api" ? "off" : inherited.upscale || "auto",
-      steps: String(defaultSteps(selected)), seed: inherited.seed || "",
+      steps: String(defaultSteps(selected)), seed: inherited.seed || "", auto_retry: inherited.auto_retry || "0",
     };
     const pack = imageSizes.pack(selected);
     const dims = pack === "square" ? ["1024"] : imageSizes.local.map(String);
@@ -127,7 +127,11 @@
     if (!["auto","off","4x"].includes(values.upscale)) values.upscale = "auto";
     if (selected?.family === "api" && (values.upscale !== "4x" || selected.upscale_available === false)) values.upscale = "off";
     if (!values.steps) values.steps = String(defaultSteps(selected));
+    if (!["0","3","5","10","20"].includes(values.auto_retry)) values.auto_retry = "0";
     for (const k of fields) get(ids[k]).value = values[k];
+    syncSelect(get("img-auto-retry"));
+    get("img-retry-timeout").checked = Boolean(existing?.retry_timeout ?? origin?.retry_timeout);
+    get("img-retry-timeout").disabled = values.auto_retry === "0";
     for (const dim of ["width","height"])
       get(`img-${dim}`).closest(`.img-${dim}-field`).hidden = pack === "standard" || pack === "custom";
     get("img-standard-size").closest(".img-standard-field").hidden = pack !== "standard";
@@ -284,6 +288,8 @@
     get(ids[k]).addEventListener("input", saveDraft);
     get(ids[k]).addEventListener("change", saveDraft);
   }
+  get("img-auto-retry").addEventListener("change", () => { get("img-retry-timeout").disabled = get("img-auto-retry").value === "0"; });
+  get("img-retry-timeout").addEventListener("change", saveDraft);
   for (const dim of ["width","height"]) {
     const input = get(`img-custom-${dim}`);
     const snap = () => {
@@ -488,6 +494,10 @@
       size: currentSize().size,
       steps: Number(get("img-steps").value) || defaultSteps(selected),
       strata_upscale: get("img-upscale").value,
+      ...(Number(get("img-auto-retry").value) > 0 ? {
+        strata_auto_retry: Number(get("img-auto-retry").value),
+        strata_retry_timeout: get("img-retry-timeout").checked
+      } : {}),
       strata_image_profile: current,
       strata_reference_mode: referenceMode(),
       response_format:"url",
@@ -612,6 +622,7 @@
         custom_width:match?.[1] || "1024", custom_height:match?.[2] || "1024",
         upscale:req.strata_upscale || "off",steps:String(req.steps ?? defaultSteps(model())),
         seed:req.seed == null ? "" : String(req.seed),
+        auto_retry:String(req.strata_auto_retry || 0), retry_timeout:Boolean(req.strata_retry_timeout),
       };
       chosenLora=req.strata_lora_id || "none";
       loadDraft(current);
@@ -860,7 +871,23 @@
       actions.append(taskAction("复制错误", () => void copyTaskError(job.error)));
     if (!job.id.startsWith("pending-"))
       actions.append(taskAction("日志", () => openTaskLog(job.id)));
-    if (activeJob(job)) return;
+    if (activeJob(job)) {
+      if(job.state==="running"&&!job.id.startsWith("pending-")){
+        const stop=taskAction("−",async()=>{
+          if(!confirm("停止此任务及后续自动重试？已发送的 API 请求可能仍会生成或计费。"))return;
+          stop.disabled=true;
+          try {
+            const updated=await jobCommand({action:"stop",id:job.id});
+            taskRecords.set(updated.id,updated);renderTaskRows();
+            toast("success","已提交停止任务");
+            void refreshImageJobs();
+          } catch(error){stop.disabled=false;toast("error","停止失败",String(error.message||error));}
+        });
+        stop.className="img-job-action img-job-stop";stop.title="停止任务";stop.setAttribute("aria-label","停止任务");
+        actions.append(stop);
+      }
+      return;
+    }
     actions.append(taskAction("删除记录", async () => {
       if (!confirm("仅删除这条任务记录，生成图片仍保留在画廊。继续吗？")) return;
       try {
@@ -871,19 +898,45 @@
     }));
   }
 
+  let taskFilter="all", taskPage=1;
+  const taskPageSize=50;
+  function renderTaskPages(count) {
+    const bar=get("img-job-pages"), last=Math.max(1,Math.ceil(count/taskPageSize));
+    taskPage=Math.min(taskPage,last);
+    bar.hidden=last===1;
+    bar.replaceChildren();
+    if(last===1) return;
+    const add=(label,page,disabled=false,current=false)=>{
+      const button=part("button","img-job-page-button",String(label));
+      button.type="button";button.disabled=disabled;
+      if(current) button.setAttribute("aria-current","page");
+      button.addEventListener("click",()=>{taskPage=page;renderTaskRows();get("img-job-heading").scrollIntoView({block:"start",behavior:"instant"});});
+      bar.append(button);
+    };
+    add("‹",taskPage-1,taskPage===1);
+    let prev=0;
+    for(const page of [...new Set([1,taskPage-2,taskPage-1,taskPage,taskPage+1,taskPage+2,last])].filter(p=>p>=1&&p<=last).sort((a,b)=>a-b)){
+      if(page-prev>1)bar.append(part("span","muted","…"));
+      add(page,page,false,page===taskPage);prev=page;
+    }
+    add("›",taskPage+1,taskPage===last);
+  }
+
   function renderTaskRows() {
     const container = get("img-job-list");
     const allEntries = [...taskRecords.values()]
       .filter(job => job.kind === "generate")
       .sort((a,b) => (b.updated || 0) - (a.updated || 0));
     // No queued/working job may vanish merely because newer requests completed.
-    const entries = allEntries.slice(0,100);
+    const entries = allEntries;
     const activeCount = entries.filter(activeJob).length;
-    get("img-job-count").textContent = `${entries.length}/100 条 · ${activeCount} 项进行中`;
-    const visible = get("img-job-active-only").checked ? entries.filter(activeJob) : entries;
+    get("img-job-count").textContent = `${entries.length}/1000 条 · ${activeCount} 项进行中`;
+    const filtered=entries.filter(job=>taskFilter==="all" || (taskFilter==="running"?activeJob(job):job.state===taskFilter));
+    renderTaskPages(filtered.length);
+    const visible=filtered.slice((taskPage-1)*taskPageSize,taskPage*taskPageSize);
     if (!visible.length) {
       container.replaceChildren(part("p", "muted small",
-        entries.length ? "没有进行中的图像任务" : "暂无任务，点击上方「生成」开始"));
+        entries.length ? "当前分类没有图像任务" : "暂无任务，点击上方「生成」开始"));
       return;
     }
     const rows = [];
@@ -893,12 +946,13 @@
       const row = rowFor(job);
       row.dataset.state = job.state;
       const [state, meta, timer] = row.querySelector(".img-job-top").children;
-      state.textContent = stateLabel[job.state] || job.state;
+      state.textContent = job.phase==="已停止" ? "已停止" : stateLabel[job.state] || job.state;
       const created = job.created ? new Date(job.created*1000).toLocaleString(language(),
         {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}) : "";
       meta.textContent = [created, job.result?.model ||
         catalog.find(m => m.id === job.profile_id)?.name || job.profile_id || "生图任务",
-      job.result?.size || job.requested_size].filter(Boolean).join(" · ");
+      job.result?.size || job.requested_size,
+      job.request?.strata_auto_retry ? `重试 ${job.result?.retry_count || 0}/${job.request.strata_auto_retry}` : ""].filter(Boolean).join(" · ");
       timer.hidden = job.state === "draft" || job.state === "submitting";
       const executing = Number.isFinite(job.started_at) && job.phase !== "排队等待执行";
       timer.classList.toggle("img-job-timer-legacy", !executing);
@@ -917,7 +971,7 @@
       if (failed) {
         const detail = taskErrorText(job.error || "任务失败");
         const code = detail.match(/HTTP\s+\d{3}/i)?.[0];
-        const label = window.MikuchinNativeToolClient.errorLabel(detail,job.error_category);
+        const label = job.phase==="已停止"?"已停止":window.MikuchinNativeToolClient.errorLabel(detail,job.error_category);
         errorDetails.querySelector("summary").textContent = `${label}${code ? " · " + code : ""} · 错误详情`;
         const body = errorDetails.querySelector(".img-job-error-text");
         if (body.textContent !== detail) body.textContent = detail;
@@ -971,7 +1025,14 @@
     // on every tick can restart downloads or interrupt a thumbnail tap.
     if (container.children.length !== rows.length ||
         rows.some((row,index) => container.children[index] !== row)) {
+      // Preserve viewport and nested scroll offsets when a retried row moves.
+      const offsets = [];
+      for (let el = container; el; el = el.parentElement)
+        offsets.push([el, el.scrollLeft, el.scrollTop]);
+      const x = window.scrollX, y = window.scrollY;
       container.replaceChildren(...rows);
+      for (const [el,left,top] of offsets) { el.scrollLeft = left; el.scrollTop = top; }
+      window.scrollTo({left:x,top:y,behavior:"instant"});
     }
   }
 
@@ -979,7 +1040,7 @@
     if (jobListLoading) return;
     jobListLoading = true;
     try {
-      const res = await fetch("v1/mikuchin/image-jobs?kind=generate", {headers:headers(),cache:"no-store"});
+      const res = await fetch("v1/mikuchin/image-jobs?kind=generate&limit=1000", {headers:headers(),cache:"no-store"});
       if (!res.ok) throw Error("HTTP " + res.status);
       const data = await res.json();
       const serverIds = new Set();
@@ -1008,7 +1069,12 @@
     } finally {jobListLoading = false;}
   }
   get("img-job-refresh").addEventListener("click", () => void refreshImageJobs());
-  get("img-job-active-only").addEventListener("change", renderTaskRows);
+  get("img-job-tabs").addEventListener("click", event=>{
+    const button=event.target.closest("[data-filter]");if(!button)return;
+    taskFilter=button.dataset.filter;taskPage=1;
+    for(const tab of get("img-job-tabs").querySelectorAll("[data-filter]"))tab.setAttribute("aria-pressed",String(tab===button));
+    renderTaskRows();
+  });
   get("img-job-clear").addEventListener("click", async () => {
     const ended = [...taskRecords.values()].filter(j => j.kind === "generate" &&
       ["success","failed"].includes(j.state));

@@ -7,6 +7,7 @@ the official source tree or returned through public GET endpoints.
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import ipaddress
 import json
@@ -65,6 +66,14 @@ class ImageServiceError(ValueError):
 
 class ImageProviderError(RuntimeError):
     pass
+
+
+class RetryableImageProviderError(ImageProviderError):
+    """Explicit transient HTTP failure (may still have incurred upstream work)."""
+
+
+class ImageProviderTimeout(ImageProviderError):
+    """A timeout with an uncertain upstream outcome."""
 
 
 def _url(value, *, proxy=False):
@@ -429,21 +438,25 @@ class _ImageTraceAdapter(HTTPAdapter):
         if getattr(manager, "_mikuchin_image_traced", False):
             return manager
         notify = self._on_event
+        track = getattr(notify,"track_socket",lambda sock: None)
 
         class ConnectionTrace:
             def connect(self):
                 notify("connecting")
                 super().connect()
+                track(self.sock)
                 notify("sending")
 
             def request(self, method, url, *args, **kwargs):
                 # For HTTPS the pool may have already connected; for HTTP
                 # connect() can happen lazily inside the first socket send.
                 if self.sock is not None:
+                    track(self.sock)
                     notify("sending")
                 else:
                     notify("connecting")
                 super().request(method, url, *args, **kwargs)
+                track(self.sock)
                 # Local socket writes completed, not a provider acknowledgement.
                 notify("request_sent")
 
@@ -479,6 +492,42 @@ def _session(service, *, on_event=None):
                 raise ImageProviderError("SOCKS5 proxy requires PySocks (pip install PySocks)") from exc
         session.proxies = {"http": url, "https": url}
     return session
+
+
+@contextlib.contextmanager
+def _cancel_session(service, on_event, cancelled):
+    """Interrupt only this request's socket, not a worker or another paid job."""
+    done=threading.Event()
+    lock=threading.Lock()
+    sockets=[]
+    def track(sock):
+        if sock is not None:
+            with lock:
+                sockets[:] = [sock]
+    on_event.track_socket=track
+    def watch():
+        while not done.wait(.4):
+            try:
+                stopped=cancelled()
+            except sqlite3.Error:
+                continue
+            if stopped:
+                with lock:
+                    for sock in sockets:
+                        try: sock.shutdown(socket.SHUT_RDWR)
+                        except OSError: pass
+                # Continue until the connection finishes: a socket might only
+                # be established after the user requested cancellation.
+    thread=None
+    if cancelled is not None:
+        thread=threading.Thread(target=watch,daemon=True,name="image-cancel-watch")
+        thread.start()
+    try:
+        with _session(service,on_event=on_event) as session:
+            yield session
+    finally:
+        done.set()
+        if thread is not None: thread.join(timeout=1)
 
 
 def _safe_error_text(value, *, secret=""):
@@ -604,6 +653,14 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
     if service["steps"] and req.get("steps") is not None:
         params["steps"] = int(req["steps"])
     auth = {"Authorization": "Bearer " + service["api_key"], "Accept": "application/json, image/*", "Connection": "close"}
+    cancelled=getattr(on_status,"cancelled",None)
+    def check_cancel():
+        try:
+            stopped=cancelled is not None and cancelled()
+        except sqlite3.Error:
+            stopped=False
+        if stopped:
+            raise ImageProviderError("image task stopped by user")
     def stage(value):
         if on_status is not None:
             try:
@@ -622,6 +679,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
 
     def network_event(event):
         nonlocal phase
+        check_cancel()
         # The same session may download an image afterwards. Keep its own
         # stage and diagnostics instead of relabelling it as a generation POST.
         if phase.startswith("download_") or phase == "response_body":
@@ -641,17 +699,19 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
         last = time.monotonic()
         def update(total):
             nonlocal last
+            check_cancel()
             now = time.monotonic()
             if now - last >= 1:
                 stage(f"{label} · {total:,} 字节")
                 last = now
         return update
 
+    check_cancel()
     stage("正在建立 API 连接")
     trace("request_start")
     url = service["base_url"] + ("/images/edits" if refs else "/images/generations")
     try:
-        with _session(service, on_event=network_event) as session:
+        with _cancel_session(service,network_event,cancelled) as session:
             if refs:
                 upload_mode = service.get("upload_mode", "chunked")
                 trace("upload_" + upload_mode)
@@ -701,7 +761,9 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                     response.close()
             trace("response_body_complete")
             if not response.ok:
-                raise ImageProviderError(_provider_error(response, obj, secret=service["api_key"]))
+                error_type = (RetryableImageProviderError if response.status_code in (429,500,502,503) else
+                              ImageProviderTimeout if response.status_code in (408,504) else ImageProviderError)
+                raise error_type(_provider_error(response, obj, secret=service["api_key"]))
             if received:
                 stage(f"响应体接收完成 · {received:,} 字节")
             item = {}
@@ -750,7 +812,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
                     stage(f"图片接收完成 · {received:,} 字节")
     except requests.ConnectTimeout as exc:
         trace("network_error", error="ConnectTimeout")
-        raise ImageProviderError(
+        raise ImageProviderTimeout(
             f"API 连接建立超时：实际 {time.monotonic()-start:.1f}s，"
             f"连接上限 {connect_timeout}s，路线 {route}。"
             "请求是否到达上游未知，请先核对用量再重试。") from exc
@@ -767,7 +829,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
             detail = "下载图片时尚未收到响应头。"
         else:
             detail = f"响应体接收中断（已收到 {received} 字节）。"
-        raise ImageProviderError(
+        raise ImageProviderTimeout(
             f"API 网络超时：实际 {elapsed:.1f}s，路线 {route}；"
             f"连接上限 {connect_timeout}s，读取上限 {timeout_seconds}s。{detail}"
             "上游可能仍在处理，勿盲目重试。") from exc
@@ -781,13 +843,15 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
             explanation = "发送请求过程中发生写入超时"
         else:
             explanation = "网络连接异常"
-        raise ImageProviderError(
+        error_type = ImageProviderTimeout if ("timed out" in reason.lower() or "timeout" in reason.lower()) else ImageProviderError
+        raise error_type(
             f"API {explanation}：实际 {elapsed:.1f}s，路线 {route}，"
             f"已接收 {received} 字节；{type(exc).__name__}。"
             "请求是否在上游完成未知，请先核对用量。") from exc
     except ImageProviderError:
         trace("provider_error", error="ImageProviderError")
         raise
+    check_cancel()
     stage("正在处理生成图片")
     png = _png(image)
     up = {"upscale_applied": False}

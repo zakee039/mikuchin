@@ -380,7 +380,7 @@ def _image_png(raw):
         return output.getvalue()
 
 
-def _run(cmd, *, work, env=None, timeout=1200):
+def _run(cmd, *, work, env=None, timeout=1200, cancelled=None):
     log = Path(work) / "worker-process.log"
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     with log.open("wb") as output:
@@ -389,11 +389,25 @@ def _run(cmd, *, work, env=None, timeout=1200):
                                    stdout=output, stderr=subprocess.STDOUT,
                                    creationflags=flags)
         try:
-            process.wait(timeout=timeout)
+            deadline=time.monotonic()+timeout
+            while process.poll() is None:
+                if cancelled is not None and cancelled():
+                    process.kill()
+                    process.wait(timeout=15)
+                    raise LocalImageError("local image task stopped by user")
+                remaining=deadline-time.monotonic()
+                if remaining<=0: raise subprocess.TimeoutExpired(cmd,timeout)
+                try: process.wait(timeout=min(.4,remaining))
+                except subprocess.TimeoutExpired: pass
         except subprocess.TimeoutExpired as exc:
             process.kill()
             process.wait(timeout=15)
             raise LocalImageError("local image subprocess exceeded timeout") from exc
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=15)
+            raise
     if process.returncode:
         raise LocalImageError("local image subprocess failed with exit code " + str(process.returncode))
 
@@ -473,7 +487,7 @@ def generate(svc, req, *, on_status=None, diagnostic_id=None):
                 publish_state(Path(svc.root).parent, "generating")
             if on_status:
                 on_status("Local SDXL inference" if family=="sdxl" else "Local Qwen-Image inference")
-            _run(cmd, work=work, env=_environment(profile), timeout=timeout)
+            _run(cmd, work=work, env=_environment(profile), timeout=timeout,cancelled=getattr(on_status,"cancelled",None))
             if not out.is_file():
                 raise LocalImageError("local image model did not produce a PNG")
             image = _image_png(out.read_bytes())
@@ -540,7 +554,7 @@ def _upscale_inside_gpu(svc, raw, *, on_status=None):
                "-j", "1:2:2", "-f", "png"]
         if on_status:
             on_status("Real-ESRGAN 4x upscale")
-        _run(cmd, work=work, timeout=max(30, min(int(cfg.get("timeout_seconds", 180)), 1200)))
+        _run(cmd, work=work, timeout=max(30, min(int(cfg.get("timeout_seconds", 180)), 1200)),cancelled=getattr(on_status,"cancelled",None))
         if not output.is_file():
             raise LocalImageError("Real-ESRGAN produced no image")
         result = _image_png(output.read_bytes())

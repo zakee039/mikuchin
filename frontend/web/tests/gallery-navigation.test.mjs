@@ -46,6 +46,7 @@ function harness() {
   const ctx = {
     $g: el, api: "v1/mikuchin/gallery", items: [], total: 0, lightbox: 0,
     zoom: 1, revealed: false, visibleNsfw: false, variant: "upscaled",
+    positionFavorite(){}, category:"all", tags:[], pendingReset:false, renderTags(){},
     expectedFullSrc: "", upscaleJobs: new Map(), loading: false,
     masked(item) {return Boolean(item.nsfw && !ctx.visibleNsfw);},
     fullSrc(item, variant) {

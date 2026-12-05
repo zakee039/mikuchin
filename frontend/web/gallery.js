@@ -7,6 +7,140 @@
   const translate = value => window.MikuchinI18n?.translate(value) || value;
   const limit = 60;
   let items = [], total = 0, loading = false, multi = false;
+  let category="all", tags=[], pendingReset=false;
+  let tagDialog=null;
+  function chooseCategory(value) {
+    if(category===value)return;
+    category=value; renderTags(); void load(true);
+  }
+  function renderTags() {
+    const host=$g("gallery-custom-tags");if(!host)return;
+    const existing=Array.from(host.children);
+    if(existing.length!==tags.length||tags.some((t,i)=>existing[i]?.dataset.category!==t.id||existing[i]?.textContent!==t.name)){
+      host.replaceChildren();
+      for(const tag of tags){
+        const tab=make("button","gallery-custom-tag",tag.name);
+        tab.type="button";tab.dataset.category=tag.id;tab.title="双击重命名，右键删除";
+        tab.addEventListener("dblclick",event=>{event.preventDefault();renameTag(tag,tab);});
+        tab.addEventListener("contextmenu",event=>{event.preventDefault();void deleteTag(tag);});
+        let timer=null, start=null, held=false;
+        const clear=()=>{clearTimeout(timer);timer=null;start=null;};
+        tab.addEventListener("pointerdown",event=>{
+          if(event.pointerType!=="touch")return;
+          held=false;start=[event.clientX,event.clientY];
+          timer=setTimeout(()=>{held=true;clear();openTagMenu(tag,tab);},550);
+        });
+        tab.addEventListener("pointermove",event=>{if(start&&Math.hypot(event.clientX-start[0],event.clientY-start[1])>10)clear();});
+        for(const name of ["pointerup","pointercancel","pointerleave"])tab.addEventListener(name,clear);
+        tab.addEventListener("click",event=>{if(held){event.stopPropagation();held=false;}});
+        host.append(tab);
+      }
+    }
+    for(const button of $g("gallery-tags").querySelectorAll("[data-category]"))
+      button.setAttribute("aria-pressed",String(button.dataset.category===category));
+  }
+  async function mutateTag(body) {
+    const answer=await request(body);
+    tags=answer.tags||[];
+    if(category!=="all"&&category!=="favorites"&&!tags.some(t=>t.id===category))category="all";
+    renderTags();
+    return answer;
+  }
+  async function addTag() {
+    const name=prompt("新增标签名称");if(name===null||!name.trim())return;
+    try {const answer=await mutateTag({action:"tag_create",name:name.trim()});chooseCategory(answer.tag_id);}
+    catch(error){toast("error","新增标签失败",String(error.message||error));}
+  }
+  function renameTag(tag,tab) {
+    const input=make("input","gallery-tag-name-input");input.value=tag.name;input.maxLength=40;
+    tab.replaceWith(input);input.focus();input.select();
+    let done=false;
+    const finish=async(save)=>{
+      if(done)return;done=true;const name=input.value.trim();input.replaceWith(tab);
+      if(!save||!name||name===tag.name)return;
+      try{await mutateTag({action:"tag_rename",tag_id:tag.id,name});}
+      catch(error){toast("error","重命名失败",String(error.message||error));}
+    };
+    input.addEventListener("keydown",event=>{if(event.key==="Enter"||event.key==="Escape"){event.preventDefault();void finish(event.key==="Enter");}});
+    input.addEventListener("blur",()=>void finish(true));
+  }
+  async function deleteTag(tag) {
+    if(!confirm("删除标签「"+tag.name+"」？图片文件、收藏和其他标签不受影响。"))return;
+    try {const previous=category;await mutateTag({action:"tag_delete",tag_id:tag.id});if(previous!==category)await load(true);}
+    catch(error){toast("error","删除标签失败",String(error.message||error));}
+  }
+  function openTagMenu(tag,tab) {
+    document.querySelector(".gallery-tag-context")?.remove();
+    const menu=make("div","gallery-tag-context"),rect=tab.getBoundingClientRect();
+    menu.style.left=Math.max(8,Math.min(rect.left,window.innerWidth-150))+"px";
+    menu.style.top=Math.min(rect.bottom+5,window.innerHeight-100)+"px";
+    const rename=make("button","","重命名"),remove=make("button","","删除标签");
+    rename.type=remove.type="button";menu.append(rename,remove);document.body.append(menu);
+    const close=()=>{menu.remove();document.removeEventListener("pointerdown",outside,true);};
+    const outside=event=>{if(!menu.contains(event.target))close();};
+    rename.onclick=()=>{close();renameTag(tag,tab);};remove.onclick=()=>{close();void deleteTag(tag);};
+    document.addEventListener("pointerdown",outside,true);
+  }
+  function updateOrganization(updated) {
+    const index=new Map((updated||[]).map(item=>[item.id,item]));
+    for(const item of items)if(index.has(item.id))Object.assign(item,index.get(item.id));
+  }
+  async function markFavorite(ids,flag) {
+    if(!ids.length)return;
+    try{
+      for(let i=0;i<ids.length;i+=150){
+        const answer=await request({action:"favorite",ids:ids.slice(i,i+150),favorite:flag});
+        updateOrganization(answer.updated);
+      }
+      if(category==="favorites"&&!flag){await load(true);}
+      else{render();if(lightbox!==-1)showViewer();}
+    }catch(error){toast("error","收藏操作失败",String(error.message||error));}
+  }
+  function positionFavorite() {
+    const star=$g("gallery-favorite-star"),wrap=$g("gallery-viewer-wrap"),item=items[lightbox];
+    if(!star||!wrap||!item)return;
+    const full=$g("gallery-full"),rect=wrap.getBoundingClientRect();
+    const w=full.naturalWidth||item.width,h=full.naturalHeight||item.height;
+    if(!w||!h||!rect.width||!rect.height)return;
+    const fit=Math.min(rect.width/w,rect.height/h);
+    const right=Math.min(rect.width,rect.width/2+w*fit*zoom/2+panX);
+    const top=Math.max(0,rect.height/2-h*fit*zoom/2+panY);
+    const header=$g("gallery-viewer").querySelector(".gallery-viewer-top")?.getBoundingClientRect();
+    star.style.right=Math.max(8,rect.width-right+10)+"px";
+    star.style.top=Math.max(10,top+10,(header?.bottom||0)-rect.top+6)+"px";
+  }
+  async function openTagDialog(ids,single) {
+    if(!ids.length)return;
+    const dialog=$g("gallery-tag-dialog");
+    if(dialog.open)return;
+    if(!tags.length){toast("info","请先新增标签");return;}
+    // Native dialog remains within the fullscreen element while viewing.
+    (lightbox===-1?$g("view-gallery"):$g("gallery-viewer")).append(dialog);
+    const item=single?items.find(x=>x.id===ids[0]):null;
+    const options=$g("gallery-tag-options");options.replaceChildren();
+    for(const tag of tags){
+      const label=make("label","gallery-tag-choice"),input=make("input","");
+      input.type="checkbox";input.value=tag.id;input.checked=!!item?.tags?.includes(tag.id);
+      label.append(input,make("span","",tag.name));options.append(label);
+    }
+    dialog.returnValue="cancel";
+    tagDialog={ids:[...ids],single};
+    dialog.showModal();
+  }
+  async function finishTagDialog() {
+    const dialog=$g("gallery-tag-dialog"),ctx=tagDialog;tagDialog=null;
+    if(!ctx||dialog.returnValue!=="confirm")return;
+    const tag_ids=Array.from($g("gallery-tag-options").querySelectorAll("input:checked"),input=>input.value);
+    try{
+      for(let i=0;i<ctx.ids.length;i+=150){
+        const answer=await request({action:ctx.single?"tags_set":"tags_add",ids:ctx.ids.slice(i,i+150),tag_ids});
+        updateOrganization(answer.updated);
+      }
+      if(ctx.single&&category!=="all"&&category!=="favorites"&&!tag_ids.includes(category)){await load(true);}
+      else{render();if(lightbox!==-1)showViewer();}
+      toast("success","标签已保存");
+    }catch(error){toast("error","标签操作失败",String(error.message||error));}
+  }
   let selected = new Set(), lightbox = -1, revealed = false;
   let visibleNsfw = false, fetchVersion = 0;
   let variant = "upscaled", zoom = 1, panX = 0, panY = 0;
@@ -81,7 +215,11 @@
   }
   function setSelectionUI() {
     $g("gallery-selection-bar").hidden = !multi;
-    $g("gallery-select-mode").textContent = multi ? "完成" : "选择";
+    $g("gallery-select-mode").hidden = multi;
+    $g("gallery-select-mode").textContent = "选择";
+    $g("gallery-batch-tags").disabled = !selected.size;
+    $g("gallery-batch-favorite").disabled = !selected.size;
+    $g("gallery-batch-favorite").textContent=category==="favorites"?"取消收藏所选":"收藏所选";
     $g("gallery-selected-count").textContent = "已选择 " + selected.size + " 张";
     $g("gallery-delete-selected").disabled = !selected.size;
     $g("gallery-batch-nsfw").disabled = !selected.size;
@@ -122,6 +260,7 @@
         frame.append(badge);
       }
       frame.append(make("span","gallery-source-label",sourceLabel(item.source)));
+      if(item.favorite)frame.append(make("span","gallery-card-favorite","★"));
       const desc = make("div","gallery-card-meta");
       desc.append(make("strong","", item.model || "历史生成图片"));
       desc.append(make("span","", dateLabel(item.created) + " · " + item.width + "×" + item.height));
@@ -136,7 +275,7 @@
     render();
   }
   async function load(reset = true) {
-    if (loading) return;
+    if (loading) {if(reset)pendingReset=true;return;}
     loading=true;
     const version=++fetchVersion;
     if (reset) {
@@ -148,7 +287,7 @@
     $g("gallery-more").disabled=true;
     try {
       const query = new URLSearchParams({
-        source:$g("gallery-source").value,
+        category,
         order:$g("gallery-order").value,
         limit:String(limit),offset:String(items.length)
       });
@@ -159,6 +298,7 @@
       if (fetchVersion !== version) return;
       const wasWaitingForPage = lightbox >= items.length && lightbox !== -1;
       total=answer.total || 0;
+      tags=Array.isArray(answer.tags)?answer.tags:[];renderTags();
       items.push(...(Array.isArray(answer.items)?answer.items:[]));
       // A newly requested page belongs behind the overlay. Avoid rebuilding
       // the entire thumbnail grid on the critical swipe-to-paint path.
@@ -181,6 +321,7 @@
       }
     } finally {
       loading=false;
+      if(pendingReset){pendingReset=false;void load(true);return;}
       $g("gallery-more").disabled=false;
       $g("gallery-more").hidden = items.length >= total;
       // Rapid gestures may have queued an index beyond one page. Keep
@@ -224,6 +365,7 @@
     const item=items[lightbox];
     $g("gallery-position").textContent=(lightbox+1)+" / "+total;
     if (!item) {
+      const star=$g("gallery-favorite-star");if(star)star.hidden=true;
       // The user has already navigated to a not-yet-fetched page. Paint its
       // place immediately; network metadata and pixels arrive independently.
       expectedFullSrc="";
@@ -243,6 +385,8 @@
       return;
     }
     const pair=Boolean(item.variants?.original && item.variants?.upscaled);
+    const star=$g("gallery-favorite-star");
+    if(star){star.hidden=false;star.textContent=item.favorite?"★":"☆";star.setAttribute("aria-pressed",String(!!item.favorite));star.setAttribute("aria-label",item.favorite?"取消收藏":"收藏");star.title=item.favorite?"取消收藏":"收藏";positionFavorite();}
     if (!pair) variant="original";
     const nextSrc=fullSrc(item,variant);
     const full=$g("gallery-full"),preview=$g("gallery-preview");
@@ -322,6 +466,7 @@
   function applyZoom() {
     $g("gallery-full").style.transform=`translate(${panX}px, ${panY}px) scale(${zoom})`;
     $g("gallery-viewer-wrap").classList.toggle("is-zoomed",zoom>1.01);
+    if(typeof positionFavorite==="function")positionFavorite();
   }
   function clampPan() {
     const img=$g("gallery-full"), rect=$g("gallery-viewer-wrap").getBoundingClientRect();
@@ -487,7 +632,14 @@
   $g("gallery-select-none").addEventListener("click",()=> {selected.clear();render();});
   $g("gallery-delete-selected").addEventListener("click",()=>deleteImages([...selected]));
   $g("gallery-batch-nsfw").addEventListener("click",markSelectedNsfw);
-  $g("gallery-source").addEventListener("change",()=>load(true));
+  $g("gallery-selection-done").addEventListener("click",()=>{multi=false;selected.clear();render();});
+  $g("gallery-tags").addEventListener("click",event=>{const button=event.target.closest("[data-category]");if(button)chooseCategory(button.dataset.category);});
+  $g("gallery-new-tag").addEventListener("click",()=>void addTag());
+  $g("gallery-batch-tags").addEventListener("click",()=>void openTagDialog([...selected],false));
+  $g("gallery-batch-favorite").addEventListener("click",()=>void markFavorite([...selected],category!=="favorites"));
+  $g("gallery-viewer-tags").addEventListener("click",()=>{const item=items[lightbox];if(item)void openTagDialog([item.id],true);});
+  $g("gallery-favorite-star").addEventListener("click",()=>{const item=items[lightbox];if(item)void markFavorite([item.id],!item.favorite);});
+  $g("gallery-tag-dialog").addEventListener("close",()=>void finishTagDialog());
   $g("gallery-order").addEventListener("change",()=>load(true));
   $g("gallery-show-nsfw").addEventListener("change",e=> {
     visibleNsfw=e.target.checked;render();if(lightbox!==-1)showViewer();
@@ -533,7 +685,7 @@
       setChrome(!chromeVisible);
   });
   document.addEventListener("keydown",e=>{
-    if (lightbox===-1) return;
+    if (lightbox===-1 || $g("gallery-tag-dialog")?.open) return;
     if(e.key==="Escape"){e.preventDefault();close();}
     else if(e.key==="ArrowLeft"){e.preventDefault();void shift(-1);}
     else if(e.key==="ArrowRight"){e.preventDefault();void shift(1);}

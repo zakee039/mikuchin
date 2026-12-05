@@ -860,7 +860,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 ident=query.get("id",[None])[0]
                 kind=query.get("kind",[None])[0]
                 session_id=query.get("session_id",[None])[0]
-                self._json(200,jobs.listing(ident,kind=kind,session_id=session_id))
+                self._json(200,jobs.listing(ident,kind=kind,session_id=session_id,limit=int(query.get("limit",["100"])[0])))
             elif path.startswith(IMAGE_REFERENCE):
                 data,mime=jobs.reference_bytes(path[len(IMAGE_REFERENCE):])
                 self._binary(mime,data)
@@ -943,7 +943,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     limit=int(params.get("limit",["60"])[0]),
                     offset=int(params.get("offset",["0"])[0]),
                     source=params.get("source",["all"])[0],
-                    order=params.get("order",["newest"])[0]))
+                    order=params.get("order",["newest"])[0],category=params.get("category",["all"])[0]))
             elif path == GALLERY_ITEM:
                 self._json(200,gallery.detail(jobs,params.get("id",[None])[0]))
             elif path.startswith(GALLERY_THUMB):
@@ -977,6 +977,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 result=gallery.delete_variant(jobs,req.get("id"),req.get("variant"))
             elif action == "repair":
                 result=gallery.repair(jobs)
+            elif action in ("tag_create","tag_rename","tag_delete","favorite","tags_add","tags_set"):
+                result=gallery.organize(jobs,req)
             else:
                 raise ValueError("unknown gallery action")
             self._json(200,result)

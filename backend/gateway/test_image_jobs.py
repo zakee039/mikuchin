@@ -55,6 +55,96 @@ class ImageTaskTest(unittest.TestCase):
         self.jobs.queue.join()
         self.temp.cleanup()
 
+    def test_auto_retry_success_and_timeout_opt_in(self):
+        for exc, timeout, retries, expected_calls, expected_state in [
+            (image_providers.RetryableImageProviderError("429"), False, 3, 2, "success"),
+            (image_providers.ImageProviderTimeout("timeout"), False, 3, 1, "failed"),
+            (image_providers.ImageProviderTimeout("timeout"), True, 3, 2, "success"),
+            (image_providers.ImageProviderError("uncertain connection"), True, 3, 1, "failed"),
+            (image_providers.RetryableImageProviderError("429"), False, 0, 1, "failed"),
+        ]:
+            with self.subTest(exc=type(exc).__name__, timeout=timeout, retries=retries):
+                self.calls.clear()
+                original = self.jobs._provider
+                fn = mock.Mock(side_effect=[exc, original(self.jobs, self.request,
+                    on_status=lambda _: None, diagnostic_id="offline")])
+                self.jobs._provider = fn
+                try:
+                    with mock.patch("backend.gateway.image_jobs.time.sleep"):
+                        created = self.jobs.submit({"request": dict(self.request,
+                            strata_auto_retry=retries, strata_retry_timeout=timeout)})
+                        self.jobs.queue.join()
+                    done = self.jobs.listing(created["id"])
+                    self.assertEqual(done["state"], expected_state)
+                    self.assertEqual(fn.call_count, expected_calls)
+                    self.assertEqual(done["result"].get("retry_count", 0), expected_calls-1)
+                finally:
+                    self.jobs._provider = original
+
+    def test_stop_queued_and_active_prevents_retry(self):
+        store=ImageJobStore(self.root)
+        with mock.patch.object(store,"worker_healthy",return_value=True):
+            queued=store.submit({"request":self.request})
+            store.stop(queued["id"])
+            self.assertIsNone(store.take_pending())
+            self.assertEqual(store.listing(queued["id"])["phase"],"已停止")
+            started=store.submit({"request":dict(self.request,strata_auto_retry=3)})
+        def provider(*args,**kwargs):
+            store.stop(started["id"])
+            raise image_providers.RetryableImageProviderError("429")
+        store._provider=mock.Mock(side_effect=provider)
+        store.execute_claimed(*store.take_pending())
+        self.assertEqual(store._provider.call_count,1)
+        finished=store.listing(started["id"])
+        self.assertEqual(finished["state"],"failed")
+        self.assertEqual(finished["phase"],"已停止")
+        self.assertTrue(any(e["message"]=="已停止" for e in finished["events"]))
+
+    def test_gallery_organization_survives_4x_promotion_and_tag_delete(self):
+        created=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        ident=self.jobs.listing(created["id"])["result"]["image_ids"][0]
+        a=gallery.organize(self.jobs,{"action":"tag_create","name":"test-tag-a"})["tag_id"]
+        b=gallery.organize(self.jobs,{"action":"tag_create","name":"test-tag-b"})["tag_id"]
+        gallery.organize(self.jobs,{"action":"tags_set","id":ident,"tag_ids":[a]})
+        gallery.organize(self.jobs,{"action":"tags_add","ids":[ident],"tag_ids":[b]})
+        gallery.organize(self.jobs,{"action":"favorite","id":ident,"favorite":True})
+        gallery.organize(self.jobs,{"action":"tag_rename","tag_id":a,"name":"renamed"})
+        self.assertEqual(gallery.listing(self.jobs,category=a)["total"],1)
+        self.assertEqual(gallery.listing(self.jobs,category="favorites")["total"],1)
+        out=io.BytesIO()
+        Image.new("RGB",(80,48),"white").save(out,"PNG")
+        cover=gallery.attach_upscaled(self.jobs,ident,out.getvalue())
+        self.assertEqual(set(gallery.detail(self.jobs,cover)["tags"]),{a,b})
+        self.assertTrue(gallery.detail(self.jobs,ident)["favorite"])
+        gallery.delete_variant(self.jobs,cover,"upscaled")
+        gallery.organize(self.jobs,{"action":"tag_delete","tag_id":a})
+        remaining=gallery.detail(self.jobs,ident)
+        self.assertEqual(remaining["tags"],[b])
+        self.assertTrue(remaining["favorite"])
+        self.assertEqual(gallery.listing(self.jobs)["total"],1)
+        self.assertTrue((self.root/"generated-images"/(ident+".png")).exists())
+
+    def test_job_listing_1000_and_active_priority(self):
+        with self.jobs._db() as db:
+            active=self.jobs._insert(db,self.request,"running")
+            for i in range(1002):
+                row=self.jobs._insert(db,self.request,"failed")
+        result=self.jobs.listing(kind="generate",limit=1000)["jobs"]
+        self.assertEqual(len(result),1000)
+        self.assertIn(active["id"],[x["id"] for x in result])
+
+    def test_auto_retry_limit(self):
+        fn = mock.Mock(side_effect=image_providers.RetryableImageProviderError("429"))
+        self.jobs._provider = fn
+        with mock.patch("backend.gateway.image_jobs.time.sleep"):
+            created = self.jobs.submit({"request": dict(self.request, strata_auto_retry=3)})
+            self.jobs.queue.join()
+        done = self.jobs.listing(created["id"])
+        self.assertEqual(fn.call_count, 4)
+        self.assertEqual(done["state"], "failed")
+        self.assertEqual(done["result"]["retry_count"], 3)
+
     def test_queue_and_worker_claim_do_not_start_execution_clock(self):
         # The browser may submit before an older paid job releases a slot.
         # Neither HTTP submission nor the Worker claiming it counts as model time.

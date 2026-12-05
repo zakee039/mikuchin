@@ -32,7 +32,7 @@ function harness() {
     renderTaskRows:()=>calls.push(["render"]),
     refreshImageJobs:async()=>{},
     toast:(...parts)=>calls.push(["toast",...parts]),
-    taskAction:(label,handler)=>({label,handler}),
+    taskAction:(label,handler)=>({label,handler,setAttribute(){}}),
     changeTaskRecords:async()=>{},
     copyTaskError:async()=>{},
     confirm:()=>false,
@@ -114,4 +114,29 @@ test("failed tasks use a persistent collapsed details element rather than the ph
  const ctx=harness();
  assert.equal(ctx.taskErrorText("ImageProviderError: API 网络超时，阶段 request_sent，路线 proxy"),"ImageProviderError: API 网络超时，阶段 request_sent，路线 proxy");
  assert.match(ctx.taskErrorText('HTTP 400: {"prompt":"private","referenced_image_ids":["file_private"]}'),/file_private|"prompt"/);
+});
+
+test("retry controls expose all limits and persist the explicit timeout choice",()=>{
+  const html=readFileSync(new URL("../index.html",import.meta.url),"utf8");
+  const select=html.match(/id="img-auto-retry">([\s\S]*?)<\/select>/)[1];
+  assert.deepEqual([...select.matchAll(/value="(\d+)"/g)].map(x=>Number(x[1])),[0,3,5,10,20]);
+  assert.match(html,/type="checkbox" id="img-retry-timeout">/);
+  assert.match(source,/strata_retry_timeout: get\("img-retry-timeout"\)\.checked/);
+  assert.match(source,/retry_timeout:Boolean\(req\.strata_retry_timeout\)/);
+});
+
+test("task row replacement preserves page and nested scroll positions",()=>{
+  const code=block("      // Preserve viewport and nested scroll offsets","      window.scrollTo({left:x,top:y,behavior:") + 'window.scrollTo({left:x,top:y,behavior:"instant"});';
+  const outer={scrollLeft:4,scrollTop:725,parentElement:null};
+  const container={scrollLeft:0,scrollTop:180,parentElement:outer,replaceChildren(...rows){
+    this.scrollTop=0;outer.scrollTop=0;
+  }};
+  const scrollCalls=[];
+  const ctx={container,rows:[{}],window:{scrollX:3,scrollY:520,scrollTo(v){scrollCalls.push(v)}}};
+  vm.runInNewContext(code,ctx);
+  assert.equal(container.scrollTop,180);
+  assert.equal(outer.scrollTop,725);
+  assert.equal(outer.scrollLeft,4);
+  assert.equal(scrollCalls[0].top,520);
+  assert.equal(scrollCalls[0].left,3);
 });

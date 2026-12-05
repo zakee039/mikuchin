@@ -41,7 +41,7 @@ MAX_PENDING = 80
 FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_prompt",
                    "size", "steps", "seed", "strata_upscale", "strata_image_profile",
                    "strata_reference_mode", "strata_reference_assets", "response_format",
-                   "strata_lora_id", "strata_denoise_strength"))
+                   "strata_lora_id", "strata_denoise_strength", "strata_auto_retry", "strata_retry_timeout"))
 
 
 LOG = logging.getLogger("mikuchin.image-jobs")
@@ -326,6 +326,11 @@ class ImageJobStore:
         if not isinstance(profile,str) or len(profile) > 64:
             raise ValueError("invalid image profile")
         result["strata_image_profile"] = profile
+        retries = result.get("strata_auto_retry", 0)
+        if type(retries) is not int or retries not in (0,3,5,10,20):
+            raise ValueError("invalid auto retry count")
+        if type(result.get("strata_retry_timeout", False)) is not bool:
+            raise ValueError("invalid retry timeout flag")
         mode = result.get("strata_upscale","auto")
         if mode not in ("off","auto","4x",None):
             raise ValueError("invalid native upscale mode")
@@ -401,6 +406,21 @@ class ImageJobStore:
                     request.get("size",""),now,now,None,source_id))
         return self._public(db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone())
 
+    def stop(self, ident):
+        ident=self._check_id(ident)
+        with self.lock,self._db() as db:
+            row=db.execute("SELECT * FROM jobs WHERE id=? AND kind='generate'",(ident,)).fetchone()
+            if row is None: raise ValueError("image task not found")
+            if row["state"]=="running":
+                now=time.time()
+                db.execute("UPDATE jobs SET state='failed',phase='已停止',error='用户主动停止；已发送的 API 请求可能仍在服务商侧执行或计费',updated=?,finished_at=? WHERE id=? AND state='running'",(now,now,ident))
+            return self._public(db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone())
+
+    def cancelled(self, ident):
+        with self._db() as db:
+            row=db.execute("SELECT state FROM jobs WHERE id=?",(ident,)).fetchone()
+            return row is None or row["state"] != "running"
+
     def listing(self,ident=None,kind=None,limit=100,session_id=None):
         if kind not in (None,"generate","upscale"):
             raise ValueError("unknown image task kind")
@@ -437,8 +457,10 @@ class ImageJobStore:
                     JOIN jobs ON jobs.id=c.job_id WHERE c.session_id=?
                     ORDER BY c.created DESC LIMIT ?""",(session_id,min(max(limit,1),100))).fetchall()
             elif kind:
-                rows=db.execute("SELECT * FROM jobs WHERE kind=? ORDER BY created DESC LIMIT ?",
-                                (kind,min(max(limit,1),100))).fetchall()
+                cap=min(max(limit,1),1000)
+                rows=db.execute("""SELECT * FROM jobs WHERE kind=? ORDER BY
+                    CASE WHEN state IN ('running','queued','working','draft') THEN 0 ELSE 1 END,
+                    updated DESC LIMIT ?""",(kind,cap)).fetchall()
             else:
                 rows=db.execute("SELECT * FROM jobs ORDER BY created DESC LIMIT ?",
                                 (min(max(limit,1),100),)).fetchall()
@@ -562,6 +584,8 @@ class ImageJobStore:
                                        "原图主题及细节："+previous_prompt+"\n"
                                        "用户的新修改要求："+str(request.get("prompt") or "")[:7000])[:16000]}
             prepared=self._prepare(request)
+            if prepared.get("strata_auto_retry") or prepared.get("strata_retry_timeout"):
+                raise ValueError("automatic retries are only supported in Image Studio")
             if prepared["strata_image_profile"].startswith("local-"):
                 # Set *after* input schema validation. Cannot be supplied by
                 # Image Studio or forged through the model's function args.
@@ -617,6 +641,7 @@ class ImageJobStore:
     def submit(self,req):
         if not isinstance(req,dict): raise ValueError("expected image task object")
         action=req.get("action")
+        if action == "stop": return self.stop(req.get("id"))
         with self.lock:
             if action in ("draft","save_draft"):
                 if action == "draft" and req.get("id"):
@@ -721,11 +746,12 @@ class ImageJobStore:
             if request.get("kind") == "upscale":
                 return self._execute_upscale(ident,request)
             try:
+                if self.cancelled(ident): return
                 refs=[]
                 for item in request.get("strata_reference_assets",[]):
                     raw,mime=self.reference_bytes(item["id"])
                     refs.append("data:"+mime+";base64,"+base64.b64encode(raw).decode("ascii"))
-                payload={key:val for key,val in request.items() if key != "strata_reference_assets"}
+                payload={key:val for key,val in request.items() if key not in ("strata_reference_assets","strata_auto_retry","strata_retry_timeout")}
                 payload["strata_reference_images"]=refs
                 def status(phase):
                     # Local GPU requests may wait for the shared GPU lease or
@@ -736,13 +762,37 @@ class ImageJobStore:
                     with self.lock,self._db() as db:
                         db.execute("UPDATE jobs SET phase=?,updated=? WHERE id=? AND state='running'",
                                    (str(phase)[:200],time.time(),ident))
+                status.cancelled=lambda: self.cancelled(ident)
                 local = request["strata_image_profile"].startswith("local-")
                 if not local:
                     self._begin_execution(ident,"调用图像 API")
-                if local:
-                    response=local_images.generate(self,payload,on_status=status,diagnostic_id=ident)
-                else:
-                    response=self._provider(self,payload,on_status=status,diagnostic_id=ident)
+                retries = request.get("strata_auto_retry", 0)
+                retry_count = 0
+                while True:
+                    if self.cancelled(ident): return
+                    try:
+                        if local:
+                            response=local_images.generate(self,payload,on_status=status,diagnostic_id=ident)
+                        else:
+                            response=self._provider(self,payload,on_status=status,diagnostic_id=ident)
+                        break
+                    except (providers.ImageProviderError, local_images.LocalImageError) as exc:
+                        retryable = (isinstance(exc, local_images.LocalImageError) if local else
+                                     isinstance(exc, providers.RetryableImageProviderError) or
+                                     (request.get("strata_retry_timeout", False) and isinstance(exc, providers.ImageProviderTimeout)))
+                        if self.cancelled(ident): return
+                        if not retryable or retry_count >= retries:
+                            raise
+                        retry_count += 1
+                        delay = min(30, 2 ** min(retry_count, 5))
+                        with self.lock,self._db() as db:
+                            db.execute("UPDATE jobs SET result_json=?,phase=?,updated=? WHERE id=? AND state='running'",
+                                       (json.dumps({"retry_count":retry_count}),
+                                        f"自动重试 {retry_count}/{retries}，{delay} 秒后执行",time.time(),ident))
+                        for _ in range(delay):
+                            if self.cancelled(ident): return
+                            time.sleep(1)
+                        status(f"自动重试 {retry_count}/{retries}：开始执行")
                 extra=response.get("strata") or {}
                 name=extra.get("image_file")
                 if not isinstance(name,str) or not re.fullmatch(r"[a-f0-9]{32}\.png",name):
@@ -750,6 +800,8 @@ class ImageJobStore:
                 result={"image_ids":[name.removesuffix(".png")],"image_file":name,
                         "model":response.get("model"),"size":response.get("size"),
                         "seconds":extra.get("seconds"),"provider":"local" if local else "api"}
+                if retry_count:
+                    result["retry_count"] = retry_count
                 with self._db() as db:
                     chat=db.execute("""SELECT c.session_id,j.source_id FROM chat_image_requests c
                         JOIN jobs j ON j.id=c.job_id WHERE c.job_id=?""",(ident,)).fetchone()
@@ -790,7 +842,7 @@ class ImageJobStore:
                         result["upscale_applied"] = False
                         result["upscale_warning"] = response["upscale_warning"]
                     result["gpu_handoffs"] = response.get("gpu_handoffs",1)
-                elif local_images.should_upscale(self, request):
+                elif not self.cancelled(ident) and local_images.should_upscale(self, request):
                     try:
                         status("Running Real-ESRGAN 4x")
                         original = gallery._file(self, name.removesuffix(".png")).read_bytes()
@@ -808,7 +860,7 @@ class ImageJobStore:
                         result["upscale_warning"] = type(exc).__name__
                 with self.lock,self._db() as db:
                     db.execute("""UPDATE jobs SET state='success',phase='生成完成',result_json=?,
-                                  updated=?,finished_at=? WHERE id=?""",
+                                  updated=?,finished_at=? WHERE id=? AND state='running'""",
                                (json.dumps(result),time.time(),time.time(),ident))
             except Exception as exc:
                 # API adapter already redacts credentials. Keep its diagnostic
@@ -818,10 +870,10 @@ class ImageJobStore:
                 else:
                     detail = re.sub(r"(?:https?://|socks5h?://)[^\s'\")]+", "[private endpoint]", str(exc))
                     detail = providers._safe_error_text(detail)
-                message=type(exc).__name__+": "+detail
+                message=("ImageProviderError" if isinstance(exc, providers.ImageProviderError) else type(exc).__name__)+": "+detail
                 with self.lock,self._db() as db:
                     db.execute("""UPDATE jobs SET state='failed',phase='任务失败',error=?,
-                                  updated=?,finished_at=? WHERE id=?""",
+                                  updated=?,finished_at=? WHERE id=? AND state='running'""",
                                (message,time.time(),time.time(),ident))
 
     def _execute_upscale(self, ident, request):

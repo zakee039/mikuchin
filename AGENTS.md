@@ -6,6 +6,16 @@
 - 正式入口为 `runtime/tauri-target/debug/mikuchin.exe`，用户数据保存在 `user/`。旧版迁移工具、旧模型测试配置和预览构建入口已移除。测试使用 `backend/gateway`、`tests` 及前端各自的测试目录。
 
 
+## 2026-12-05 v0.5.7 Image Studio and Gallery
+
+- Main, Launcher and Android 0.5.7 / 507; official engine stays v0.2.20-poly.6. Image Studio has explicit stop, 1000-record retrieval, 50-row pagination and status filters. Stop prevents retries and preserves task history; provider-side billing may still occur.
+- Gallery favorites and tags persist in SQLite, including original/4x artwork variants. Deleting tags never deletes images; selection toolbar is sticky and the full-screen star overlays the image. See docs/RELEASE_v0.5.7.md.
+
+## 2026-12-05 Image Studio opt-in retries and poly.10 candidate
+
+- Image Studio only: explicit per-task auto retry 0/3/5/10/20 (additional attempts), separate opt-in timeout flag defaults false; warns of possible duplicate billing. Retry transient HTTP 429/500/502/503 and local errors; API timeout only when explicitly opted in. No automatic replay on Worker restart, no auto retry in Chat, no repeated generation after successful provider output or failed gallery/upscale. Preserve task ID, retry count, concurrency and exponential backoff.
+- Scroll offsets retained on task-list replacement. Gateway/Worker safely reloaded. PolyStrata poly.10 isolated real startup failed twice with 0xC0000005; do not switch production from poly.6 until a real model test passes. Details in docs/NATIVE_IMAGE_AUTO_RETRY_2026-12-05.md.
+
 ## 2026-12-01 v0.5.6 stability and model selection
 
 - Main/Launcher/Android 0.5.6 (506); official engine remains v0.2.20-poly.6. Windows image-job DB uses SQLite DELETE journal and OS-held transaction gate; preserve concurrent provider execution, billing idempotency and safe stop. Health DB probes have short timeouts; no automatic replay.

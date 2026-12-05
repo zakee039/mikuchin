@@ -4,8 +4,9 @@
 
 | GitHub Release | 日期（UTC） | 主程序 | Windows Launcher | Android / versionCode | 内容 |
 |---|---|---|---|---|---|
+| `v0.5.7` | 2026-12-05 | **0.5.7** | **0.5.7** | **0.5.7 / 507** | Image task controls and gallery organization. See `docs/RELEASE_v0.5.7.md`. |
 | `v0.5.6` (source commit) | 2026-12-01 | **0.5.6** | **0.5.6** | **0.5.6 / 506** | SQLite stability, bounded health checks and image model selection synchronization. See `docs/RELEASE_v0.5.6.md`. |
-| `v0.5.5`（Tag，未创建 Release） | 2026-11-30 | **0.5.5** | **0.5.5** | **0.5.5 / 505** | 官方 PolyStrata v0.2.20-poly.6，引擎升级与兼容验收。见 `docs/RELEASE_v0.5.5.md`。 |
+| `v0.5.5` | 2026-11-30 | **0.5.5** | **0.5.5** | **0.5.5 / 505** | 官方 PolyStrata v0.2.20-poly.6，引擎升级与兼容验收。见 `docs/RELEASE_v0.5.5.md`。 |
 | `v0.5.4` | 2026-11-30 | **0.5.4** | **0.5.4** | **0.5.4 / 504** | 生图阶段与逐任务日志、参考图提交修复、用户数据集中迁移。见 `docs/RELEASE_v0.5.4.md`。 |
 | `v0.5.3` | 2026-11-26 | **0.5.3** | **0.5.3** | **0.5.3 / 503** | 官方 PolyStrata v0.2.20-poly.5，引擎目录/启动适配、真实推理与安全重载验证；完整源码 ZIP 暂缓，详见发行说明。见 `docs/NATIVE_POLYSTRATA_V0220_MIGRATION_2026-11-26.md`。 |
 | `v0.5.2` | 2026-11-26 | **0.5.2** | **0.5.2** | **0.5.2 / 502** | 混合聊天 API、获取模型、图像 API 兼容与错误分类、统一换行键、安全重载。详见 `docs/RELEASE_v0.5.2.md`。 |

@@ -9,8 +9,8 @@
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
 <link rel="stylesheet" href="web/app.css?v=20261126-chat-api">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
-<link rel="stylesheet" href="web/image-api.css?v=20261129-job-log">
-<link rel="stylesheet" href="web/gallery.css?v=20261119-instant-swipe">
+<link rel="stylesheet" href="web/image-api.css?v=20261205-v057">
+<link rel="stylesheet" href="web/gallery.css?v=20261205-v057">
 <link rel="stylesheet" href="web/chat-image-viewer.css?v=20261121-fullscreen-floating">
 <script>
   // the theme before the first paint: the saved choice, else the system's
@@ -280,6 +280,8 @@
             <input class="st-input" id="img-custom-width" type="number" min="256" max="4096" step="16" value="1024"></label>
           <label class="st-field img-custom-field" hidden>高（16 的倍数）
             <input class="st-input" id="img-custom-height" type="number" min="256" max="4096" step="16" value="1024"></label>
+          <div class="st-field img-retry-field"><span class="img-retry-heading"><label for="img-auto-retry">自动重试</label><label class="img-retry-timeout" title="超时后原请求可能已生成或计费，勾选后允许再次提交"><input type="checkbox" id="img-retry-timeout">超时也重试</label></span>
+            <select class="st-input" id="img-auto-retry"><option value="0" selected>关</option><option value="3">3次</option><option value="5">5次</option><option value="10">10次</option><option value="20">20次</option></select></div>
           <label class="st-field img-upscale-local-field">超分
             <select class="st-input" id="img-upscale">
               <option value="auto" selected>自动（动漫 4 倍超分）</option>
@@ -312,16 +314,23 @@
       <section class="st-card img-job-panel" aria-labelledby="img-job-heading">
         <div class="img-job-head">
           <div><strong class="card-title" id="img-job-heading">图像任务</strong>
-            <span class="muted small" id="img-job-count">最多 100 条</span></div>
+            <span class="muted small" id="img-job-count">最多 1000 条</span></div>
           <div class="img-job-actions">
-            <label class="img-job-filter"><input type="checkbox" id="img-job-active-only">仅进行中</label>
             <button type="button" class="st-btn st-btn--secondary" id="img-job-clear">清空已结束</button>
             <button type="button" class="st-btn st-btn--secondary" id="img-job-refresh">刷新</button>
           </div>
         </div>
+        <div class="mk-category-tabs" id="img-job-tabs" role="group" aria-label="任务筛选">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="running" aria-pressed="false">进行中</button>
+          <button type="button" data-filter="failed" aria-pressed="false">失败</button>
+          <button type="button" data-filter="success" aria-pressed="false">已完成</button>
+          <button type="button" data-filter="draft" aria-pressed="false">草稿</button>
+        </div>
         <div class="img-job-list" id="img-job-list" aria-live="off">
           <p class="muted small">正在读取服务器任务列表…</p>
         </div>
+        <div class="img-job-pages" id="img-job-pages" hidden aria-label="任务分页"></div>
       </section>
     </div>
   </section>
@@ -343,12 +352,13 @@
           <button class="st-btn st-btn--secondary" id="gallery-select-mode" type="button">选择</button>
         </div>
       </div>
+      <div class="mk-category-tabs gallery-category-tabs" id="gallery-tags" aria-label="画廊分类">
+        <button type="button" data-category="all" aria-pressed="true">全部</button>
+        <button type="button" data-category="favorites" aria-pressed="false">收藏</button>
+        <span id="gallery-custom-tags"></span>
+        <button type="button" id="gallery-new-tag">＋ 新增标签</button>
+      </div>
       <div class="gallery-filters">
-        <label class="gallery-mini-field">来源
-          <select id="gallery-source" class="st-input"><option value="all">全部</option>
-            <option value="studio">生图</option><option value="chat">聊天</option>
-            <option value="local">本地模型</option><option value="api">API</option></select>
-        </label>
         <label class="gallery-mini-field">排序
           <select id="gallery-order" class="st-input"><option value="newest">最新优先</option>
             <option value="oldest">最旧优先</option></select>
@@ -361,6 +371,9 @@
         <button class="st-btn st-btn--secondary" id="gallery-select-all" type="button">全选已加载</button>
         <button class="st-btn st-btn--secondary" id="gallery-select-none" type="button">取消选择</button>
         <button class="st-btn st-btn--secondary gallery-delete-btn" id="gallery-delete-selected" type="button" disabled>删除所选</button>
+        <button class="st-btn st-btn--secondary" id="gallery-batch-tags" type="button" disabled>添加到标签</button>
+        <button class="st-btn st-btn--secondary" id="gallery-batch-favorite" type="button" disabled>收藏所选</button>
+        <button class="st-btn st-btn--secondary gallery-selection-done" id="gallery-selection-done" type="button">完成</button>
       </div>
       <div id="gallery-grid" class="gallery-grid" aria-live="polite"></div>
       <div id="gallery-empty" class="gallery-empty muted" hidden>暂无生图记录</div>
@@ -383,6 +396,7 @@
           <button class="gallery-icon-button gallery-variant-delete" type="button" id="gallery-delete-upscaled" hidden>删除4×</button>
           <button class="gallery-icon-button" type="button" id="gallery-mark-nsfw">标记 NSFW</button>
           <button class="gallery-icon-button" type="button" id="gallery-viewer-delete">删除</button>
+          <button class="gallery-icon-button" type="button" id="gallery-viewer-tags">添加到标签</button>
         </span>
         <button class="gallery-icon-button gallery-viewer-close" type="button" id="gallery-close" aria-label="关闭">✕</button>
       </div>
@@ -391,6 +405,7 @@
         <div class="gallery-viewer-image-wrap" id="gallery-viewer-wrap">
           <img id="gallery-preview" class="gallery-viewer-preview" alt="" hidden aria-hidden="true" decoding="async">
           <img id="gallery-full" alt="生成图片" decoding="async" fetchpriority="high">
+          <button class="gallery-favorite-star" type="button" id="gallery-favorite-star" aria-label="收藏" aria-pressed="false" hidden>☆</button>
           <div id="gallery-image-loading" class="gallery-image-loading" hidden role="status" aria-live="polite">正在加载图片…</div>
           <div id="gallery-viewer-spoiler" class="gallery-viewer-spoiler" hidden>
             <span>NSFW · 内容已隐藏</span>
@@ -400,6 +415,13 @@
         <button class="gallery-viewer-arrow" type="button" id="gallery-next" aria-label="下一张">›</button>
       </div>
       <div class="gallery-viewer-info"><span id="gallery-details"></span><p id="gallery-prompt"></p></div>
+      <dialog id="gallery-tag-dialog" class="gallery-tag-dialog">
+        <form method="dialog">
+          <strong id="gallery-tag-dialog-title">添加到标签</strong>
+          <div id="gallery-tag-options"></div>
+          <div class="gallery-tag-dialog-actions"><button value="cancel" class="st-btn st-btn--secondary">取消</button><button value="confirm" class="st-btn">确定</button></div>
+        </form>
+      </dialog>
     </div>
   </section>
 
@@ -796,7 +818,7 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.5.6-v0.2.20-poly.6"></script>
+<script src="web/versions.js?v=0.5.7-v0.2.20-poly.6"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
 <script src="web/native-tool-client.js?v=20261126-error-category"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
@@ -811,7 +833,7 @@
   <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
-<script src="web/image-studio.js?v=20261201-model-sync"></script>
+<script src="web/image-studio.js?v=20261205-v057"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
 <script src="web/i18n-data.js?v=20261126-chat-discovery"></script>
@@ -820,6 +842,6 @@
 <script src="web/dropdown.js?v=20261201-model-sync"></script>
 <script src="web/image-api-settings.js?v=20261126-chunked"></script>
 <script src="web/local-model-settings.js?v=20261121-sdxl-adapter"></script>
-<script src="web/gallery.js?v=20261121-download-button"></script>
+<script src="web/gallery.js?v=20261205-v057"></script>
 </body>
 </html>

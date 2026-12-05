@@ -25,8 +25,8 @@ android {
         applicationId = "com.mikuchin.client"
         minSdk = 26
         targetSdk = 34
-        versionCode = 506
-        versionName = "0.5.6"
+        versionCode = 507
+        versionName = "0.5.7"
         manifestPlaceholders["appLabel"] = "Mikuchin"
     }
 
