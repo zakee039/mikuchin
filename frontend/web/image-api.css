@@ -133,3 +133,21 @@
 .img-job-page-button:disabled{opacity:.4;cursor:default}
 .img-job-action.img-job-stop{color:#fff!important;background:#ef4444;border:0;border-radius:5px;padding:0 8px;min-width:32px;height:22px;font-weight:900;font-size:21px;line-height:18px}
 .img-job-action.img-job-stop:disabled{opacity:.5;cursor:default}
+
+/* One shared input geometry for all primary fields, independent of provider. */
+.img-prompt-pair[hidden]{display:none!important}
+.img-row--primary{align-items:start;gap:12px}
+.img-row--primary>.st-field{display:grid;grid-template-rows:22px 40px;gap:8px;align-items:center;min-width:0}
+.img-row--primary>.img-model-field{min-width:155px}
+.img-row--primary>.img-retry-field{min-width:170px}
+.img-row--primary>.img-standard-field{min-width:180px}
+.img-row--primary>.img-upscale-api-field{min-width:150px}
+.img-row--primary .mk-dropdown{width:100%;min-width:0;max-width:none;display:flex}
+.img-row--primary .mk-dropdown-button,.img-row--primary .st-input,.img-row--primary .img-api-upscale-control{height:40px;min-height:40px;width:100%;box-sizing:border-box;padding:0 11px;border:1px solid var(--st-line);border-radius:10px;background:var(--st-surface);font:inherit}
+.img-row--primary .mk-dropdown-button{gap:9px}
+.img-row--primary .img-retry-heading{min-width:0;height:22px;gap:5px}
+.img-row--primary .img-retry-timeout{font-size:11px}
+.img-row--primary .img-api-upscale-control{gap:7px}
+@media(max-width:520px){.img-row--primary>.st-field{min-width:0;flex-basis:calc(50% - 6px)}.img-row--primary>.img-model-field,.img-row--primary>.img-retry-field,.img-row--primary>.img-standard-field{flex-basis:100%}}
+
+#img-parse[hidden],#img-adapt-note[hidden]{display:none!important}

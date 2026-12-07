@@ -29,3 +29,25 @@ test("catalog refresh, manual selection, reset and task restore share one select
   assert.match(studio,/get\("img-model"\)\.value !== current/);
   assert.match(dropdown,/o\.value===option\.value&&!o\.disabled/);
 });
+
+test("only SDXL uses separate prompts; hidden prompts cannot affect Qwen or API requests",()=>{
+  const values={"img-positive":"old positive","img-negative":"old negative","img-natural":"current visible description","img-steps":"8","img-upscale":"off","img-auto-retry":"0","img-seed":""};
+  let selected={family:"sdxl"};
+  const ctx={model:()=>selected,get:id=>({value:values[id]||"",checked:false}),currentSize:()=>({size:"1024x1024"}),defaultSteps:()=>8,current:"test",referenceMode:()=>"none",activeReferences:()=>[],chosenLora:"none"};
+  vm.createContext(ctx);
+  const predicate=studio.match(/  const usesPromptPair = .*?;/)[0];
+  const body=studio.slice(studio.indexOf("  function formRequest()"),studio.indexOf("  async function jobCommand("));
+  vm.runInContext(predicate+"\n"+body,ctx);
+  assert.equal(ctx.formRequest().prompt,"old positive");
+  assert.equal(ctx.formRequest().negative_prompt,"old negative");
+  for(const family of ["api","qwen_turbo"]){
+    selected={family};
+    const r=ctx.formRequest();
+    assert.equal(r.prompt,"current visible description");
+    assert.equal(r.positive_prompt,"");
+    assert.equal(r.negative_prompt,"");
+  }
+  assert.match(studio,/get\("img-prompt-pair"\)\.hidden = !showPair/);
+  assert.match(dropdown,/#img-auto-retry,#img-standard-size/);
+  assert.doesNotMatch(dropdown,/arrow\.textContent/);
+});

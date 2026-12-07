@@ -6,6 +6,10 @@
 - 正式入口为 `runtime/tauri-target/debug/mikuchin.exe`，用户数据保存在 `user/`。旧版迁移工具、旧模型测试配置和预览构建入口已移除。测试使用 `backend/gateway`、`tests` 及前端各自的测试目录。
 
 
+## 2026-12-07 PolyStrata poly.11 and local model switching
+
+- Official pin v0.2.20-poly.11 / 7cef9524a6e938cc12a62da17e0380333938b05d supersedes poly.6. Gemma and Swift Qwen Flash Next validated; local config switching is global, uses idle/drain gates and restarts only the official child. See docs/NATIVE_POLYSTRATA_V0220_POLY11_2026-12-07.md.
+
 ## 2026-12-05 v0.5.7 Image Studio and Gallery
 
 - Main, Launcher and Android 0.5.7 / 507; official engine stays v0.2.20-poly.6. Image Studio has explicit stop, 1000-record retrieval, 50-row pagination and status filters. Stop prevents retries and preserves task history; provider-side billing may still occur.

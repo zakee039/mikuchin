@@ -27,6 +27,7 @@ from .image_jobs import ImageJobStore, image_db_gate
 from .worker import singleton_lock
 from .gpu_gate import read_state
 from .admin_control import ControlServer
+from . import model_configs
 
 
 LOG = logging.getLogger("mikuchin.supervisor")
@@ -363,9 +364,59 @@ class NativeSupervisor:
         finally:
             conn.close()
 
+    def _switch_registered_model(self, name):
+        # Only a trusted local launcher-registered filename may be selected.
+        # Never accept executable paths, flags, or arbitrary config JSON over HTTP.
+        active = self.data_dir / "active-model-config.json"
+        prefs_path = self.data_dir / "launcher" / "preferences.json"
+        if self.engine != "strata" or self.config != active.resolve():
+            raise ValueError("switch requires launcher-managed native config")
+        old = model_configs.read_json(active)
+        prefs = model_configs.read_json(prefs_path)
+        target = model_configs.registered(self.data_dir, name)
+        target["idle_unload_s"] = prefs.get("idle_unload_s", 900)
+        target["mikuchin_config_file"] = name
+        # No outstanding image handoff can exist after the strict drain check.
+        # Persist only the model choice after the new process is healthy.
+        self._write_status("recovering")
+        self._stop_role("official", 45)
+        if self.children["official"].poll() is None:
+            self.recovery_quarantined = True
+            raise RuntimeError("old official process did not stop")
+        try:
+            model_configs.atomic_json(active, target)
+            self._start_role("official")
+            latest = model_configs.read_json(prefs_path)
+            if latest.get("model_config") != prefs.get("model_config"):
+                raise RuntimeError("launcher model preference changed during switch")
+            latest["model_config"] = name
+            model_configs.atomic_json(prefs_path, latest)
+        except (OSError, ValueError, RuntimeError):
+            self._stop_role("official", 45)
+            if self.children["official"].poll() is None:
+                self.recovery_quarantined = True
+                raise RuntimeError("candidate process did not stop")
+            model_configs.atomic_json(active, old)
+            try:
+                self._start_role("official")
+            except (OSError, ValueError, RuntimeError):
+                self.recovery_quarantined = True
+                raise
+            raise RuntimeError("candidate failed; original model restored")
+        self.child_restarts["official"] += 1
+        self.last_recovery = {"role": "model-switch", "at": time.time()}
+        self.health_reason = ""
+        self.health_failures = 0
+        self._write_status("running")
+
     def _manual_reload(self):
         if not self.admin or not self.admin.claim():
             return
+        target = self.admin.requested_config()
+        # Give the public Gateway's POST response time to leave its admission
+        # counter before evaluating strict drain eligibility.
+        if target is not None:
+            self.stop.wait(.5)
         allowed, reason = self._manual_eligibility()
         if not allowed:
             self.admin.update("blocked", reason)
@@ -381,12 +432,17 @@ class NativeSupervisor:
             return
         self.admin.update("reloading")
         try:
-            self._recover_api_stack("manual-admin-reload")
+            if target is None:
+                self._recover_api_stack("manual-admin-reload")
+            else:
+                self._switch_registered_model(target)
+                if not self._set_gateway_drain(False):
+                    raise RuntimeError("gateway resume not confirmed")
             self.admin.update("done")
-        except (OSError, sqlite3.Error, RuntimeError) as exc:
-            LOG.error("Manual cooperative reload failed: %s", type(exc).__name__)
-            self.recovery_quarantined = any(self.children[role].poll() is not None
-                                            for role in ("gateway", "image-worker"))
+        except (OSError, ValueError, sqlite3.Error, RuntimeError) as exc:
+            LOG.error("Manual cooperative operation failed: %s", type(exc).__name__)
+            self.recovery_quarantined = self.recovery_quarantined or any(
+                self.children[role].poll() is not None for role in self.roles)
             if not self.recovery_quarantined:
                 self._set_gateway_drain(False)
             self.health_reason = "manual-reload-failed:" + type(exc).__name__

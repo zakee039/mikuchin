@@ -29,7 +29,7 @@ try:
     from .workflows import WorkflowRuntime
     from .lore import search_sources
     from .image_jobs import ImageJobStore, HEALTH_DB_TIMEOUT
-    from . import image_providers, chat_providers
+    from . import image_providers, chat_providers, model_configs
     from . import gallery
     from . import local_images
     from .gpu_gate import gpu_turn, GPUUnavailable, read_state
@@ -44,6 +44,7 @@ except ImportError:  # unittest discover -s backend/gateway imports app as a top
     from image_jobs import ImageJobStore, HEALTH_DB_TIMEOUT
     import image_providers
     import chat_providers
+    import model_configs
     import gallery
     import local_images
     from gpu_gate import gpu_turn, GPUUnavailable, read_state
@@ -70,6 +71,7 @@ REFERENCE = CHARACTERS + "/reference/"
 IMAGE_JOBS = "/v1/mikuchin/image-jobs"
 IMAGE_SERVICES = "/v1/mikuchin/image-api-services"
 CHAT_SERVICES = "/v1/mikuchin/chat-api-services"
+MODEL_CONFIGS = "/v1/mikuchin/model-configs"
 IMAGE_MODELS = "/v1/mikuchin/image-models"
 LOCAL_IMAGE_MODELS = "/v1/mikuchin/local-image-models"
 IMAGE_REFERENCE = "/v1/mikuchin/image-job-reference/"
@@ -275,6 +277,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if path in (GALLERY,GALLERY_ITEM) or path.startswith(GALLERY_THUMB):
             self._handle_gallery_get(path)
             return
+        if path == MODEL_CONFIGS or path.startswith(MODEL_CONFIGS + "/"):
+            self._handle_model_configs(path)
+            return
         if path == CHAT_SERVICES:
             self._handle_chat_services()
             return
@@ -333,7 +338,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "active_mutation_requests": self.server.active_posts,
                 "admin_draining": self.server.admission_draining,
                 "component": "mikuchin-gateway", "official_polystrata_reachable": reachable,
-                "official_polystrata_release": "v0.2.20-poly.6",
+                "official_polystrata_release": "v0.2.20-poly.11",
                 "model": str(upstream_health.get("model") or "official-polystrata")[:180],
                 # None is intentional when the upstream lacks a loaded flag:
                 # never misreport an unknown model as idle-unloaded.
@@ -464,7 +469,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         private = (path == SESSIONS or path.startswith(SESSIONS + "/")
                    or path in (SAMPLING_DEFAULT, UI_LANGUAGE) or path == CHARACTERS
-                   or path in (IMAGE_JOBS,IMAGE_SERVICES,CHAT_SERVICES,LOCAL_IMAGE_MODELS,GALLERY,CHAT_TURNS,
+                   or path in (IMAGE_JOBS,IMAGE_SERVICES,CHAT_SERVICES,MODEL_CONFIGS,LOCAL_IMAGE_MODELS,GALLERY,CHAT_TURNS,
                                CHAT_TURNS_STREAM)
                    or bool(CHAT_TURN_PATH.fullmatch(path)))
         if path not in INFERENCE_POSTS and not private:
@@ -502,6 +507,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._handle_chat_turn_post(path, request)
             elif path == GALLERY:
                 self._handle_gallery_post(request)
+            elif path == MODEL_CONFIGS:
+                self._handle_model_configs(path, request)
             elif path == CHAT_SERVICES:
                 self._handle_chat_services(request)
             elif path in (IMAGE_JOBS,IMAGE_SERVICES):
@@ -820,6 +827,43 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._send_cors_headers()
         self.end_headers()
         self.wfile.write(raw)
+
+    def _handle_model_configs(self, path, request=None):
+        if self.server.image_jobs is None:
+            self._error(503, "Native model configuration unavailable")
+            return
+        root = self.server.image_jobs.root.parent
+        try:
+            if request is None and path == MODEL_CONFIGS:
+                self._json(200, model_configs.catalog(root))
+                return
+            if request is not None:
+                if set(request) != {"config"}: raise ValueError("invalid model selection")
+                model_configs.registered(root, request["config"])
+                admin_path = "/admin/switch-model"
+                method = "POST"
+                body = json.dumps(request).encode("utf-8")
+            else:
+                ident = path[len(MODEL_CONFIGS)+1:]
+                if not re.fullmatch(r"[a-f0-9]{32}", ident): raise ValueError("invalid operation")
+                admin_path = "/admin/operations/" + ident
+                method = "GET"
+                body = None
+            status = model_configs.read_json(root / "supervisor-status.json")
+            port = status.get("admin_port")
+            if type(port) is not int or not 1024 <= port <= 65535: raise ValueError("supervisor unavailable")
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+            try:
+                conn.request(method, admin_path, body=body, headers={"Authorization":"Bearer "+self.server.api_key})
+                response = conn.getresponse()
+                data = json.loads(response.read(65536))
+                self._json(response.status, data)
+            finally:
+                conn.close()
+        except (ValueError, TypeError):
+            self._error(400, "Invalid model configuration or operation")
+        except (OSError, http.client.HTTPException):
+            self._error(503, "Model switching service unavailable")
 
     def _handle_chat_services(self,request=None):
         service=self.server.chat_turns

@@ -44,6 +44,7 @@
   const activeDraftKey = "mikuchin-image-active-draft-v1";
 
   const model = () => catalog.find(m => m.id === current);
+  const usesPromptPair = (m) => m?.family === "sdxl";
   // The native select is authoritative; updating .value does not trigger
   // a DOM mutation or change event. Notify the display only (no draft save).
   function syncSelect(select) {
@@ -150,14 +151,19 @@
       originName || "前一个模型" : null;
     const note = get("img-adapt-note");
     const adapt = get("img-adapt");
-    note.hidden = adapt.hidden = !sourceModel;
+    note.hidden = adapt.hidden = !sourceModel || !usesPromptPair(selected);
     if (sourceModel) note.textContent = tr(
       `已保留来自 ${sourceModel} 的 Prompt；可以直接生成，也可以点击「适配当前模型」。旧模型草稿不受影响。`,
       `Prompts retained from ${sourceModel}. You can generate as-is or adapt them to this model. The original draft is intact.`,
       `${sourceModel} のプロンプトを保持しています。そのまま生成するか、このモデル用に最適化できます。元の下書きは変更しません。`);
     if (!existing) saveDraft();
-    get("img-negative-hint").hidden = selected?.family === "sdxl" || selected?.family === "api";
-    get("img-negative").disabled = selected?.family === "api" && !selected.negative;
+    const showPair = usesPromptPair(selected);
+    get("img-prompt-pair").hidden = !showPair;
+    get("img-negative-hint").hidden = true;
+    get("img-negative").disabled = !showPair;
+    get("img-positive").disabled = !showPair;
+    get("img-parse").hidden = !showPair;
+    syncSelect(get("img-standard-size"));
     const isApi = selected?.family === "api";
     get("img-upscale").disabled = isApi;
     get("img-upscale").closest(".img-upscale-local-field").hidden = isApi;
@@ -437,11 +443,12 @@
       const result = (await askCurrentLLM(content, {tokens: 420})).trim();
       if (target !== current || reference?.url !== img) {toast("info", "参考图解析完成", "当前模型或图片已经改变，未自动写入草稿。");return;}
       if (!result || result.length > 2500) throw Error("视觉模型返回了无效的图片描述。");
-      const old = get("img-positive").value.trim();
-      get("img-positive").value = [old, result].filter(Boolean).join(", ");
+      const promptField = get(usesPromptPair(model()) ? "img-positive" : "img-natural");
+      promptField.value = [promptField.value.trim(), result].filter(Boolean).join(", ");
+      if (promptField.id === "img-natural") store.set("image-natural", promptField.value);
       saveDraft();
-      toast("success", "已转换参考图", "已追加到 Positive Prompt，原图仍保留。", 4200);
-      get("img-hint").textContent = "参考图描述已追加至 Positive Prompt。";
+      toast("success", "已转换参考图", "已追加到当前可见提示词，原图仍保留。", 4200);
+      get("img-hint").textContent = "参考图描述已追加至当前提示词。";
     } catch (e) {toast("error", "参考图转换失败", String(e.message || e), 7500);}
     finally {get("img-ref-convert").disabled = false;}
   };
@@ -483,14 +490,14 @@
   const validImageId = id => /^[a-f0-9]{32}$/.test(id || "");
 
   function formRequest() {
-    const positive = get("img-positive").value;
-    const natural = get("img-natural").value;
     const selected = model();
+    const positive = usesPromptPair(selected) ? get("img-positive").value : "";
+    const natural = get("img-natural").value;
     const request = {
       prompt: positive.trim() || natural.trim(),
       positive_prompt: positive,
       natural_prompt: natural,
-      negative_prompt: get("img-negative").value,
+      negative_prompt: usesPromptPair(selected) ? get("img-negative").value : "",
       size: currentSize().size,
       steps: Number(get("img-steps").value) || defaultSteps(selected),
       strata_upscale: get("img-upscale").value,
@@ -526,7 +533,7 @@
       const now = Date.now()/1000;
       taskRecords.set(provisionalDraftId, {id:provisionalDraftId,kind:"generate",
         state:"draft",phase:"正在保存草稿…",created:now,updated:now,
-        prompt_summary:(get("img-positive").value || get("img-natural").value).slice(0,180),
+        prompt_summary:formRequest().prompt.slice(0,180),
         profile_id:current,requested_size:currentSize().size});
       renderTaskRows();
     }
@@ -626,7 +633,7 @@
       };
       chosenLora=req.strata_lora_id || "none";
       loadDraft(current);
-      get("img-natural").value=req.natural_prompt || "";
+      get("img-natural").value=usesPromptPair(target) ? (req.natural_prompt || "") : (req.prompt || req.natural_prompt || req.positive_prompt || "");
       store.set("image-natural",get("img-natural").value);
       resetReferenceObjects();
       references=loaded;
@@ -645,7 +652,7 @@
     } finally {suspendDraft=false;}
     if (restoreFromServer) {
       get("img-form").scrollIntoView({behavior:"smooth",block:"start"});
-      get("img-positive").focus();
+      get(usesPromptPair(model()) ? "img-positive" : "img-natural").focus();
     }
   }
 

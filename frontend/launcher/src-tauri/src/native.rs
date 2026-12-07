@@ -176,6 +176,7 @@ fn effective_config(spec: &LaunchSpec) -> Result<Option<PathBuf>, String> {
         return Err("模型配置缺少官方引擎的 exe/args 字段".into());
     }
     value["idle_unload_s"] = json!(timeout);
+    value["mikuchin_config_file"] = json!(source.file_name().unwrap_or_default().to_string_lossy());
     let dest = spec.data_dir.join("active-model-config.json");
     fs::create_dir_all(&spec.data_dir).map_err(|e| e.to_string())?;
     let temp = dest.with_extension("json.tmp");
@@ -586,7 +587,7 @@ fn describe_model_config(file: String, path: &Path, value: &Value) -> NativeMode
         .and_then(|raw| raw.parse::<u64>().ok());
     let model_hint = format!("{} {}", model, arg_value("--model").unwrap_or_default())
         .to_ascii_uppercase();
-    let quantization = ["Q4_K_M","Q5_K_M","Q6_K","Q8_0","IQ3_XXS","Q2_K","Q4_0"]
+    let quantization = ["Q4_K_M","Q5_K_M","Q6_K","Q8_0","IQ3_XXS","Q2_0","Q2_K","Q4_0"]
         .iter().find(|tag| model_hint.contains(*tag))
         .map(|x| (*x).to_string()).unwrap_or_default();
     NativeModelConfig {
@@ -600,7 +601,7 @@ fn describe_model_config(file: String, path: &Path, value: &Value) -> NativeMode
         vram_reserve_mib: arg_value("--vram-reserve-mib").and_then(|v| v.parse().ok()),
         idle_unload_s: value["idle_unload_s"].as_u64(),
         conversation_cache_mib: arg_value("--conversation-cache-mib"),
-        engine: "PolyStrata v0.2.20-poly.6".into(),
+        engine: "PolyStrata v0.2.20-poly.11".into(),
         path: path.to_string_lossy().to_string(),
     }
 }
@@ -705,6 +706,10 @@ fn get_status(state: State<'_, AppState>) -> Result<NativeStatus, String> {
     let (managed, desired, stopping, error, restarts, pid, prefs, cf_running, cf_error) = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
         refresh_child(&mut inner);
+        // A successful browser model switch updates the same launcher preference.
+        if let Ok(fresh) = native_prefs::read() {
+            inner.prefs.model_config = fresh.model_config;
+        }
         (alive(&mut inner), inner.desired, inner.stopping,
          inner.last_error.clone(), inner.restarts, inner.child.as_ref().map(Child::id),
          inner.prefs.clone(), inner.tunnel_child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_none()),

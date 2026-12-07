@@ -13,6 +13,7 @@ from . import admin_credential
 
 RELOAD = "/admin/reload-image-api-stack"
 OPERATIONS = "/admin/operations/"
+SWITCH = "/admin/switch-model"
 
 
 class ControlServer(ThreadingHTTPServer):
@@ -41,14 +42,14 @@ class ControlServer(ThreadingHTTPServer):
             self.local_token = None
             super().server_close()
 
-    def submit(self):
+    def submit(self, config=None):
         with self.lock:
             if self.operation and self.operation["phase"] in ("queued", "checking", "reloading"):
                 return 409, {"accepted": False, "reason": "operation-active"}
             if time.monotonic() - self.last_request < 10:
                 return 429, {"accepted": False, "reason": "reload-rate-limited"}
             self.last_request = time.monotonic()
-            self.operation = {"id": uuid.uuid4().hex, "phase": "queued", "done": False}
+            self.operation = {"id": uuid.uuid4().hex, "phase": "queued", "done": False, "config": config}
             return 202, {"accepted": True, "operation_id": self.operation["id"], "phase": "queued"}
 
     def claim(self):
@@ -57,6 +58,10 @@ class ControlServer(ThreadingHTTPServer):
                 self.operation["phase"] = "checking"
                 return True
             return False
+
+    def requested_config(self):
+        with self.lock:
+            return self.operation.get("config") if self.operation else None
 
     def update(self, phase, reason=""):
         with self.lock:
@@ -115,6 +120,23 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.authorized():
+            return
+        if self.path == SWITCH:
+            if self.headers.get("Transfer-Encoding"):
+                self.reply(400, {"error": "invalid body"})
+                return
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024: raise ValueError("invalid body")
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict) or set(body) != {"config"}: raise ValueError("invalid body")
+                from .model_configs import registered
+                registered(self.server.supervisor.data_dir, body["config"])
+            except (OSError, ValueError, TypeError):
+                self.reply(400, {"error": "invalid registered model"})
+                return
+            status, data = self.server.submit(body["config"])
+            self.reply(status, data)
             return
         if self.path != RELOAD:
             self.reply(404, {"error": "unknown endpoint"})
