@@ -7,10 +7,10 @@
 <link rel="icon" href="web/mikuchin-logo.svg?v=1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
-<link rel="stylesheet" href="web/app.css?v=20261207-v058-controls">
+<link rel="stylesheet" href="web/app.css?v=20261207-disk-cache">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
-<link rel="stylesheet" href="web/image-api.css?v=20261207-v058-controls">
-<link rel="stylesheet" href="web/gallery.css?v=20261205-v057">
+<link rel="stylesheet" href="web/image-api.css?v=20261207-reference-viewer">
+<link rel="stylesheet" href="web/gallery.css?v=20261207-gallery-fit">
 <link rel="stylesheet" href="web/chat-image-viewer.css?v=20261121-fullscreen-floating">
 <script>
   // the theme before the first paint: the saved choice, else the system's
@@ -334,41 +334,42 @@
       </section>
     </div>
   </section>
-  <div class="img-job-viewer" id="img-job-viewer" hidden role="dialog" aria-modal="true" aria-label="查看生成图片">
+  <dialog class="img-job-viewer" id="img-job-viewer" hidden aria-label="查看生成图片">
     <button class="img-job-viewer-close" type="button" id="img-job-viewer-close" aria-label="关闭图片">✕</button>
+    <div id="img-job-viewer-caption" class="img-job-viewer-caption" hidden></div>
+    <button type="button" class="img-job-viewer-nav" id="img-job-viewer-prev" aria-label="上一张参考图" hidden>‹</button>
     <img id="img-job-viewer-image" alt="生成图片">
+    <button type="button" class="img-job-viewer-nav" id="img-job-viewer-next" aria-label="下一张参考图" hidden>›</button>
+    <span id="img-job-viewer-status" role="status" hidden></span>
     <div class="img-job-viewer-spoiler" id="img-job-viewer-spoiler" hidden>
       <span>NSFW · 内容已隐藏</span><button type="button" class="st-btn st-btn--secondary" id="img-job-viewer-reveal">仅查看此图</button>
     </div>
-  </div>
+  </dialog>
 
   <!-- ============================ Gallery ============================ -->
   <section class="view view--gallery" id="view-gallery" role="tabpanel" aria-labelledby="tab-btn-gallery" hidden>
     <div class="st-card gallery-panel">
-      <div class="gallery-heading">
-        <div class="gallery-title-group"><span class="card-title">Gallery</span><span id="gallery-count" class="muted small">0</span></div>
+      <div class="gallery-toolbar">
+        <div class="gallery-tag-strip">
+          <button type="button" class="gallery-tag-arrow" id="gallery-tags-prev" aria-label="向左滚动标签" hidden>‹</button>
+          <div class="mk-category-tabs gallery-category-tabs" id="gallery-tags" aria-label="画廊分类">
+            <button type="button" data-category="all" aria-pressed="true">全部</button>
+            <button type="button" data-category="favorites" aria-pressed="false">收藏</button>
+            <span id="gallery-custom-tags"></span>
+            <button type="button" id="gallery-new-tag">＋ 新增标签</button>
+          </div>
+          <button type="button" class="gallery-tag-arrow" id="gallery-tags-next" aria-label="向右滚动标签" hidden>›</button>
+        </div>
         <div class="gallery-actions">
+          <select id="gallery-order" class="st-input" aria-label="排序"><option value="newest">最新优先</option><option value="oldest">最旧优先</option></select>
           <label class="gallery-nsfw-toggle"><input type="checkbox" id="gallery-show-nsfw">NSFW</label>
           <button class="st-btn st-btn--secondary" id="gallery-select-mode" type="button">选择</button>
         </div>
       </div>
-      <div class="mk-category-tabs gallery-category-tabs" id="gallery-tags" aria-label="画廊分类">
-        <button type="button" data-category="all" aria-pressed="true">全部</button>
-        <button type="button" data-category="favorites" aria-pressed="false">收藏</button>
-        <span id="gallery-custom-tags"></span>
-        <button type="button" id="gallery-new-tag">＋ 新增标签</button>
-      </div>
-      <div class="gallery-filters">
-        <label class="gallery-mini-field">排序
-          <select id="gallery-order" class="st-input"><option value="newest">最新优先</option>
-            <option value="oldest">最旧优先</option></select>
-        </label>
-        <button class="st-btn st-btn--secondary" id="gallery-refresh" type="button">刷新</button>
-      </div>
       <div id="gallery-selection-bar" class="gallery-selection-bar" hidden>
         <span id="gallery-selected-count">已选择 0 张</span>
         <button class="st-btn st-btn--secondary" id="gallery-batch-nsfw" type="button" disabled>标记为NSFW</button>
-        <button class="st-btn st-btn--secondary" id="gallery-select-all" type="button">全选已加载</button>
+        <button class="st-btn st-btn--secondary" id="gallery-select-all" type="button">全选本页</button>
         <button class="st-btn st-btn--secondary" id="gallery-select-none" type="button">取消选择</button>
         <button class="st-btn st-btn--secondary gallery-delete-btn" id="gallery-delete-selected" type="button" disabled>删除所选</button>
         <button class="st-btn st-btn--secondary" id="gallery-batch-tags" type="button" disabled>添加到标签</button>
@@ -377,7 +378,7 @@
       </div>
       <div id="gallery-grid" class="gallery-grid" aria-live="polite"></div>
       <div id="gallery-empty" class="gallery-empty muted" hidden>暂无生图记录</div>
-      <div class="gallery-footer"><button class="st-btn st-btn--secondary" type="button" id="gallery-more" hidden>加载更多</button></div>
+      <div class="gallery-footer"><nav id="gallery-pages" class="gallery-pages" aria-label="画廊分页"></nav><span id="gallery-count" hidden></span><button id="gallery-more" type="button" hidden></button></div>
     </div>
     <div id="gallery-viewer" class="gallery-viewer" hidden role="dialog" aria-modal="true" aria-label="查看图片">
       <div class="gallery-viewer-top">
@@ -398,6 +399,7 @@
           <button class="gallery-icon-button" type="button" id="gallery-viewer-delete">删除</button>
           <button class="gallery-icon-button" type="button" id="gallery-viewer-tags">添加到标签</button>
         </span>
+        <button class="gallery-icon-button" type="button" id="gallery-generation-info">查看生图信息</button>
         <button class="gallery-icon-button gallery-viewer-close" type="button" id="gallery-close" aria-label="关闭">✕</button>
       </div>
       <div class="gallery-viewer-stage" id="gallery-viewer-stage">
@@ -415,11 +417,17 @@
         <button class="gallery-viewer-arrow" type="button" id="gallery-next" aria-label="下一张">›</button>
       </div>
       <div class="gallery-viewer-info"><span id="gallery-details"></span><p id="gallery-prompt"></p></div>
+      <dialog id="gallery-generation-dialog" class="gallery-tag-dialog gallery-generation-dialog">
+        <div class="gallery-generation-header"><strong>生图信息</strong><button type="button" class="st-btn st-btn--secondary" id="gallery-generation-close">关闭</button></div>
+        <div id="gallery-generation-content" class="gallery-generation-content"></div>
+        <div class="gallery-tag-dialog-actions"><button type="button" class="st-btn st-btn--secondary" id="gallery-generation-edit" disabled>编辑</button><button type="button" class="st-btn" id="gallery-generation-retry" disabled>重试</button></div>
+      </dialog>
       <dialog id="gallery-tag-dialog" class="gallery-tag-dialog">
         <form method="dialog">
           <strong id="gallery-tag-dialog-title">添加到标签</strong>
           <div id="gallery-tag-options"></div>
-          <div class="gallery-tag-dialog-actions"><button value="cancel" class="st-btn st-btn--secondary">取消</button><button value="confirm" class="st-btn">确定</button></div>
+          <div id="gallery-tag-create-row" class="gallery-tag-create-row" hidden><input class="st-input" id="gallery-tag-create-name" maxlength="40" placeholder="标签名称"><button type="button" class="st-btn st-btn--secondary" id="gallery-tag-create-save">创建</button></div>
+          <div class="gallery-tag-dialog-actions"><button type="button" class="st-btn st-btn--secondary" id="gallery-tag-create">＋ 新增标签</button><button value="cancel" class="st-btn st-btn--secondary">取消</button><button value="confirm" class="st-btn">确定</button></div>
         </form>
       </dialog>
     </div>
@@ -604,6 +612,16 @@
         <div class="toggle-row"><span>Dark theme</span>
           <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>
         <p class="muted small">Chats, settings and the key are kept in this browser only.</p>
+      </div>
+      <div class="st-card" id="image-disk-cache-settings">
+        <div class="mk-image-services-head"><span class="card-title">图片缓存</span><button type="button" class="st-btn st-btn--secondary" id="disk-cache-clear">清理缓存</button></div>
+        <label class="disk-cache-switch"><input type="checkbox" id="disk-cache-enabled" checked>启用磁盘缓存</label>
+        <div class="disk-cache-fields">
+          <label class="st-field"><span class="st-label">缩略图缓存大小</span><span class="disk-cache-number"><input id="disk-cache-thumb" type="number" min="0" max="32768" step="1" class="st-input" value="256">MB</span></label>
+          <label class="st-field"><span class="st-label">图片缓存大小</span><span class="disk-cache-number"><input id="disk-cache-full" type="number" min="0" max="32768" step="1" class="st-input" value="4096">MB</span></label>
+        </div>
+        <p class="muted small" id="disk-cache-status" role="status">正在读取本机缓存…</p>
+        <p class="muted small">仅当前浏览器生效；设置自动保存。关闭时清除磁盘缓存，0 MB 禁用对应缓存池。缓存图片保存在本机浏览器中。</p>
       </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><span class="card-title">Model settings</span><span class="muted small" id="cfg-file"></span></div>
@@ -818,22 +836,24 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.5.8-v0.2.20-poly.11"></script>
+<script src="web/versions.js?v=0.5.9-v0.2.20-poly.11"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
 <script src="web/native-tool-client.js?v=20261126-error-category"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
 <script src="web/native-turn-stream.js?v=20261121-native-stream-fix"></script>
-<script src="web/app.js?v=20261126-chat-api"></script>
+<script src="web/app.js?v=20261207-disk-cache"></script>
 <script src="web/chat-api-settings.js?v=20261207-chat-model-theme"></script>
 <script src="web/image-resolution.js?v=20261119-square-1536"></script>
-<script src="web/auth-images.js?v=20261120-secure-image-blob"></script>
+<script src="web/disk-images.js?v=20261207-http-disk-cache"></script>
+<script src="web/auth-images.js?v=20261207-disk-cache"></script>
+<script src="web/disk-cache-settings.js?v=20261207-disk-cache"></script>
 <script src="web/chat-image-viewer.js?v=20261121-readonly"></script>
 <script src="web/reference-normalize.js?v=20261121-reference-normalize"></script>
 <dialog id="img-job-log" aria-labelledby="img-job-log-title">
   <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
-<script src="web/image-studio.js?v=20261207-v058-controls"></script>
+<script src="web/image-studio.js?v=20261207-failed-replace"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
 <script src="web/i18n-data.js?v=20261126-chat-discovery"></script>
@@ -842,6 +862,6 @@
 <script src="web/dropdown.js?v=20261207-v058-controls"></script>
 <script src="web/image-api-settings.js?v=20261126-chunked"></script>
 <script src="web/local-model-settings.js?v=20261121-sdxl-adapter"></script>
-<script src="web/gallery.js?v=20261205-v057"></script>
+<script src="web/gallery.js?v=20261207-reference-viewer"></script>
 </body>
 </html>

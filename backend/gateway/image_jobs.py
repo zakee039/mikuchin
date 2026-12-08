@@ -151,6 +151,23 @@ class ImageJobStore:
             """)
             if os.name != "nt":
                 db.execute("PRAGMA journal_mode=WAL")
+            if "hidden" not in {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+            if "stop_pending" not in {r["name"] for r in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN stop_pending INTEGER NOT NULL DEFAULT 0")
+            db.execute("""CREATE TABLE IF NOT EXISTS job_images(
+                job_id TEXT NOT NULL,image_id TEXT NOT NULL,PRIMARY KEY(job_id,image_id))""")
+            db.execute("CREATE INDEX IF NOT EXISTS job_images_by_image ON job_images(image_id)")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS job_images_delete AFTER DELETE ON jobs BEGIN
+                DELETE FROM job_images WHERE job_id=OLD.id; END""")
+            db.execute("CREATE TABLE IF NOT EXISTS image_job_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
+            if not db.execute("SELECT 1 FROM image_job_meta WHERE key='provenance_v1'").fetchone():
+                for row in db.execute("SELECT id,result_json FROM jobs WHERE kind='generate'").fetchall():
+                    self._link_result(db,row["id"],json.loads(row["result_json"]))
+                for row in db.execute("SELECT source_id,result_json FROM jobs WHERE kind='upscale' ORDER BY created").fetchall():
+                    self._link_variant(db,row["source_id"],json.loads(row["result_json"]).get("image_id"))
+                self._sync_variant_links(db)
+                db.execute("INSERT INTO image_job_meta VALUES('provenance_v1','1')")
 
     def worker_healthy(self, db=None, *, timeout=DB_TIMEOUT):
         if db is None:
@@ -199,6 +216,9 @@ class ImageJobStore:
                           error='上次 Worker 退出时任务未完成；提供商可能已经计费，请核对后手动重试',
                           finished_at=?,updated=? WHERE state IN ('running','queued','working')""",
                        (time.time(),time.time()))
+
+            db.execute("UPDATE jobs SET stop_pending=0 WHERE stop_pending=1")
+            self._purge_hidden(db)
 
     def take_pending(self, eligible=None):
         """Atomically claim the oldest eligible job without prematurely starting it.
@@ -413,13 +433,107 @@ class ImageJobStore:
             if row is None: raise ValueError("image task not found")
             if row["state"]=="running":
                 now=time.time()
-                db.execute("UPDATE jobs SET state='failed',phase='已停止',error='用户主动停止；已发送的 API 请求可能仍在服务商侧执行或计费',updated=?,finished_at=? WHERE id=? AND state='running'",(now,now,ident))
+                pending=int(row["phase"]!="排队等待执行")
+                db.execute("UPDATE jobs SET state='failed',phase='已停止',error='用户主动停止；已发送的 API 请求可能仍在服务商侧执行或计费',updated=?,finished_at=?,stop_pending=? WHERE id=? AND state='running'",(now,now,pending,ident))
             return self._public(db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone())
 
     def cancelled(self, ident):
         with self._db() as db:
             row=db.execute("SELECT state FROM jobs WHERE id=?",(ident,)).fetchone()
             return row is None or row["state"] != "running"
+
+    @staticmethod
+    def _valid_artifact(ident):
+        return isinstance(ident,str) and gallery.IMAGE_ID.fullmatch(ident) is not None
+
+    def _link_result(self,db,job_id,result):
+        ids=list(result.get("image_ids") or [])
+        ids.append(result.get("upscale_original_id"))
+        file=result.get("image_file")
+        if isinstance(file,str) and file.endswith(".png"): ids.append(file[:-4])
+        db.executemany("""INSERT OR IGNORE INTO job_images(job_id,image_id)
+            SELECT id,? FROM jobs WHERE id=? AND kind='generate'""",
+            [(i,job_id) for i in set(ids) if self._valid_artifact(i)])
+
+    def _link_variant(self,db,source,cover):
+        if not self._valid_artifact(source) or not self._valid_artifact(cover): return
+        db.execute("""INSERT OR IGNORE INTO job_images(job_id,image_id)
+            SELECT job_id,? FROM job_images WHERE image_id=?""",(cover,source))
+        db.execute("""INSERT OR IGNORE INTO job_images(job_id,image_id)
+            SELECT job_id,? FROM job_images WHERE image_id=?""",(source,cover))
+
+    def _sync_variant_links(self,db):
+        for source,cover in gallery.variant_links(self):
+            self._link_variant(db,source,cover)
+
+    def _live_artifact(self,ident):
+        # An unreadable file is NOT proof of deletion.
+        try:
+            gallery._file(self,ident).stat()
+            return True
+        except FileNotFoundError:
+            return False
+        except (OSError,gallery.GalleryError):
+            return True
+
+    def _purge_hidden(self,db,job_ids=None):
+        # Only explicitly hidden terminal records can be physically removed.
+        # Keep the chat request-id ledger even after job deletion.
+        if job_ids is not None and not job_ids: return 0
+        query="""SELECT id FROM jobs WHERE hidden=1 AND stop_pending=0
+            AND kind='generate' AND state IN ('draft','success','failed')"""
+        params=()
+        if job_ids is not None:
+            query+=" AND id IN ("+",".join("?" for _ in job_ids)+")"
+            params=tuple(job_ids)
+        removed=0
+        for row in db.execute(query,params).fetchall():
+            ident=row["id"]
+            linked=[r[0] for r in db.execute("SELECT image_id FROM job_images WHERE job_id=?",(ident,))]
+            if any(self._live_artifact(i) for i in linked): continue
+            if linked and db.execute("""SELECT 1 FROM jobs u JOIN job_images a ON a.image_id=u.source_id
+                WHERE a.job_id=? AND u.kind='upscale' AND u.state IN ('running','queued','working') LIMIT 1""",(ident,)).fetchone():
+                continue
+            removed+=db.execute("DELETE FROM jobs WHERE id=? AND hidden=1",(ident,)).rowcount
+        return removed
+
+    def for_image(self,image_id):
+        if not self._valid_artifact(image_id): raise ValueError("invalid image ID")
+        detail=gallery.detail(self,image_id)
+        variants=detail.get("variants") or {}
+        ids={i for i in (image_id,detail.get("id"),variants.get("original"),variants.get("upscaled")) if self._valid_artifact(i)}
+        with self._db() as db:
+            for i in ids: self._link_variant(db,image_id,i)
+            marks=",".join("?" for _ in ids)
+            row=db.execute(f"""SELECT j.* FROM jobs j JOIN job_images a ON a.job_id=j.id
+                WHERE a.image_id IN ({marks}) AND j.kind='generate'
+                ORDER BY j.created DESC LIMIT 1""",tuple(ids)).fetchone()
+            return {"job":self._public(row) if row else None}
+
+    def gallery_delete(self,ids=None,*,ident=None,variant=None):
+        # Synchronize variant edges before the gallery operation removes them.
+        with self._db() as db:
+            self._sync_variant_links(db)
+            result=(gallery.delete_variant(self,ident,variant) if variant is not None
+                    else gallery.delete_many(self,ids))
+            result["purged_jobs"]=self._purge_hidden(db)
+            return result
+
+    def _image_availability(self, job, linked=()):
+        if job.get("kind") != "generate": return job
+        ids = (job.get("result") or {}).get("image_ids") or []
+        available, missing = [], []
+        for ident in ids:
+            try:
+                path = gallery._file(self, ident)
+                (available if path.is_file() else missing).append(ident)
+            except (gallery.GalleryError, ValueError):
+                missing.append(ident)
+        if not available:
+            available=[i for i in linked if self._live_artifact(i)]
+        job["available_image_ids"] = available
+        job["missing_image_ids"] = missing if not available else []
+        return job
 
     def listing(self,ident=None,kind=None,limit=100,session_id=None):
         if kind not in (None,"generate","upscale"):
@@ -451,20 +565,28 @@ class ImageJobStore:
                         history.append({"at": row["updated"], "message": row["phase"]})
                     events = history + events
                 job["events"] = events
-                return job
+                linked=[r[0] for r in db.execute("SELECT image_id FROM job_images WHERE job_id=?",(ident,))]
+                return self._image_availability(job,linked)
             if session_id:
                 rows=db.execute("""SELECT jobs.*, c.request_id FROM chat_image_requests c
                     JOIN jobs ON jobs.id=c.job_id WHERE c.session_id=?
                     ORDER BY c.created DESC LIMIT ?""",(session_id,min(max(limit,1),100))).fetchall()
             elif kind:
                 cap=min(max(limit,1),1000)
-                rows=db.execute("""SELECT * FROM jobs WHERE kind=? ORDER BY
+                rows=db.execute("""SELECT * FROM jobs WHERE kind=? AND hidden=0 ORDER BY
                     CASE WHEN state IN ('running','queued','working','draft') THEN 0 ELSE 1 END,
                     updated DESC LIMIT ?""",(kind,cap)).fetchall()
             else:
-                rows=db.execute("SELECT * FROM jobs ORDER BY created DESC LIMIT ?",
+                rows=db.execute("SELECT * FROM jobs WHERE hidden=0 ORDER BY created DESC LIMIT ?",
                                 (min(max(limit,1),100),)).fetchall()
-            return {"jobs":[self._public(row) for row in rows]}
+            jobs=[self._public(row) for row in rows]
+            links={}
+            for start in range(0,len(jobs),400):
+                ids=[j["id"] for j in jobs[start:start+400]]
+                marks=",".join("?" for _ in ids)
+                for link in db.execute(f"SELECT job_id,image_id FROM job_images WHERE job_id IN ({marks})",ids):
+                    links.setdefault(link["job_id"],[]).append(link["image_id"])
+        return {"jobs":[self._image_availability(job,links.get(job["id"],())) for job in jobs]}
 
     def submit_upscale(self, image_id):
         """User-triggered offline-only 4x; never invokes an image provider."""
@@ -651,14 +773,16 @@ class ImageJobStore:
                         if not row: raise ValueError("draft not found")
                         db.execute("UPDATE jobs SET updated=? WHERE id=?",(time.time(),ident))
                         return self._public(db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone())
-                if action == "draft" and req.get("copy_id"):
-                    source=self.listing(self._check_id(req["copy_id"]))
-                    if source["state"] == "unknown": raise ValueError("source task not found")
-                    original=source["request"]
-                else:
-                    original=req.get("request")
-                prepared=self._prepare(original)
                 with self._db() as db:
+                    source=None
+                    if action == "draft" and req.get("copy_id"):
+                        source_id=self._check_id(req["copy_id"])
+                        source=db.execute("SELECT * FROM jobs WHERE id=? AND kind='generate'",(source_id,)).fetchone()
+                        if not source: raise ValueError("source task not found")
+                        original=json.loads(source["request_json"])
+                    else:
+                        original=req.get("request")
+                    prepared=self._prepare(original)
                     if action == "save_draft":
                         ident=self._check_id(req.get("id"))
                         update=db.execute("""UPDATE jobs SET request_json=?,profile_id=?,requested_size=?,
@@ -667,7 +791,10 @@ class ImageJobStore:
                               prepared.get("size",""),prepared.get("prompt","")[:180],time.time(),ident))
                         if update.rowcount != 1: raise ValueError("draft was already submitted")
                         return self._public(db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone())
-                    return self._insert(db,prepared,"draft")
+                    created=self._insert(db,prepared,"draft")
+                    if source is not None and source["state"]=="failed":
+                        self._replace_failed(db,source["id"],created)
+                    return created
             if action in ("activate","retry",None):
                 with self._db() as db:
                     if not self.embedded_worker and not self.worker_healthy(db):
@@ -698,13 +825,20 @@ class ImageJobStore:
                     else:
                         created=self._insert(db,prepared,"running",source_id=original_id or "")
                         if action == "retry" and row["state"] == "failed":
-                            db.execute("DELETE FROM jobs WHERE id=? AND state='failed'",(original_id,))
-                            created["deleted_original_id"]=original_id
+                            self._replace_failed(db,original_id,created)
                 if self.embedded_worker:
                     self.queue.put((created["id"],prepared))
                     self._start_worker()
                 return created
             raise ValueError("unsupported native image task action")
+
+    def _replace_failed(self,db,ident,created):
+        # New task and removal commit together. Retain provenance if an
+        # artifact survives, or if a stopped provider is still winding down.
+        db.execute("UPDATE jobs SET hidden=1 WHERE id=? AND state='failed'",(ident,))
+        self._sync_variant_links(db)
+        self._purge_hidden(db,{ident})
+        created["deleted_original_id"]=ident
 
     def _begin_execution(self,ident,phase):
         """The clock begins only when the Worker actually calls the provider.
@@ -720,12 +854,16 @@ class ImageJobStore:
 
     def delete(self,ident=None,clear=False):
         with self.lock,self._db() as db:
+            self._sync_variant_links(db)
             if clear:
-                cur=db.execute("DELETE FROM jobs WHERE state IN ('success','failed')")
+                cur=db.execute("""UPDATE jobs SET hidden=1 WHERE kind='generate' AND hidden=0
+                    AND state IN ('success','failed')""")
             else:
                 ident=self._check_id(ident)
-                cur=db.execute("DELETE FROM jobs WHERE id=? AND state IN ('draft','success','failed')",(ident,))
-            return {"deleted":cur.rowcount}
+                cur=db.execute("""UPDATE jobs SET hidden=1 WHERE id=? AND kind='generate'
+                    AND hidden=0 AND state IN ('draft','success','failed')""",(ident,))
+            hidden=cur.rowcount
+            return {"deleted":hidden,"purged":self._purge_hidden(db)}
 
     def _start_worker(self):
         if not self.embedded_worker:
@@ -803,6 +941,7 @@ class ImageJobStore:
                 if retry_count:
                     result["retry_count"] = retry_count
                 with self._db() as db:
+                    self._link_result(db,ident,result)
                     chat=db.execute("""SELECT c.session_id,j.source_id FROM chat_image_requests c
                         JOIN jobs j ON j.id=c.job_id WHERE c.job_id=?""",(ident,)).fetchone()
                 if chat and chat["source_id"]:
@@ -859,6 +998,7 @@ class ImageJobStore:
                         result["upscale_applied"] = False
                         result["upscale_warning"] = type(exc).__name__
                 with self.lock,self._db() as db:
+                    self._link_result(db,ident,result)
                     db.execute("""UPDATE jobs SET state='success',phase='生成完成',result_json=?,
                                   updated=?,finished_at=? WHERE id=? AND state='running'""",
                                (json.dumps(result),time.time(),time.time(),ident))
@@ -875,6 +1015,13 @@ class ImageJobStore:
                     db.execute("""UPDATE jobs SET state='failed',phase='任务失败',error=?,
                                   updated=?,finished_at=? WHERE id=? AND state='running'""",
                                (message,time.time(),time.time(),ident))
+            finally:
+                try:
+                    with self._db() as db:
+                        db.execute("UPDATE jobs SET stop_pending=0 WHERE id=? AND stop_pending=1",(ident,))
+                        self._purge_hidden(db,{ident})
+                except (OSError,sqlite3.Error):
+                    LOG.exception("deferred image task cleanup")
 
     def _execute_upscale(self, ident, request):
         try:
@@ -894,6 +1041,7 @@ class ImageJobStore:
             result={"image_id":cover,"source_id":original["id"],
                     "image_file":cover+".png","upscale_applied":True}
             with self.lock,self._db() as db:
+                self._link_variant(db,original["id"],cover)
                 db.execute("""UPDATE jobs SET state='success',phase='4× 超分完成',
                     result_json=?,updated=?,finished_at=? WHERE id=?""",
                     (json.dumps(result),time.time(),time.time(),ident))

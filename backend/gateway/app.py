@@ -904,7 +904,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 ident=query.get("id",[None])[0]
                 kind=query.get("kind",[None])[0]
                 session_id=query.get("session_id",[None])[0]
-                self._json(200,jobs.listing(ident,kind=kind,session_id=session_id,limit=int(query.get("limit",["100"])[0])))
+                image_id=query.get("image_id",[None])[0]
+                if image_id is not None:
+                    self._json(200,jobs.for_image(image_id))
+                else:
+                    self._json(200,jobs.listing(ident,kind=kind,session_id=session_id,limit=int(query.get("limit",["100"])[0])))
             elif path.startswith(IMAGE_REFERENCE):
                 data,mime=jobs.reference_bytes(path[len(IMAGE_REFERENCE):])
                 self._binary(mime,data)
@@ -1016,9 +1020,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif action == "nsfw_many":
                 result=gallery.set_nsfw_many(jobs,req.get("ids"),req.get("nsfw"))
             elif action == "delete":
-                result=gallery.delete_many(jobs,req.get("ids"))
+                result=jobs.gallery_delete(req.get("ids"))
             elif action == "delete_variant":
-                result=gallery.delete_variant(jobs,req.get("id"),req.get("variant"))
+                result=jobs.gallery_delete(ident=req.get("id"),variant=req.get("variant"))
             elif action == "repair":
                 result=gallery.repair(jobs)
             elif action in ("tag_create","tag_rename","tag_delete","favorite","tags_add","tags_set"):

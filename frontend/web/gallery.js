@@ -6,12 +6,14 @@
   const secure = window.MikuchinSecureImages;
   const translate = value => window.MikuchinI18n?.translate(value) || value;
   const limit = 60;
+  let page=1,pageSize=14,resizeTimer=null,pageIntent=0;
+  const cards=new Map();
   let items = [], total = 0, loading = false, multi = false;
-  let category="all", tags=[], pendingReset=false;
+  let category="all", tags=[], pendingReset=false, listRequest=null;
   let tagDialog=null;
   function chooseCategory(value) {
     if(category===value)return;
-    category=value; renderTags(); void load(true);
+    category=value; pageIntent++;page=1; renderTags(); void load(true);
   }
   function renderTags() {
     const host=$g("gallery-custom-tags");if(!host)return;
@@ -38,6 +40,7 @@
     }
     for(const button of $g("gallery-tags").querySelectorAll("[data-category]"))
       button.setAttribute("aria-pressed",String(button.dataset.category===category));
+    updateTagArrows();
   }
   async function mutateTag(body) {
     const answer=await request(body);
@@ -113,7 +116,8 @@
     if(!ids.length)return;
     const dialog=$g("gallery-tag-dialog");
     if(dialog.open)return;
-    if(!tags.length){toast("info","请先新增标签");return;}
+    $g("gallery-tag-create-row").hidden=true;
+    $g("gallery-tag-create-name").value="";
     // Native dialog remains within the fullscreen element while viewing.
     (lightbox===-1?$g("view-gallery"):$g("gallery-viewer")).append(dialog);
     const item=single?items.find(x=>x.id===ids[0]):null;
@@ -127,6 +131,122 @@
     tagDialog={ids:[...ids],single};
     dialog.showModal();
   }
+  async function createDialogTag() {
+    const field=$g("gallery-tag-create-name"),button=$g("gallery-tag-create-save");
+    const name=field.value.trim();
+    if(!name||button.disabled)return;
+    button.disabled=true;
+    try{
+      const answer=await mutateTag({action:"tag_create",name});
+      const tag=tags.find(t=>t.id===answer.tag_id);
+      if(tag&&$g("gallery-tag-dialog").open){
+        const label=make("label","gallery-tag-choice"),input=make("input","");
+        input.type="checkbox";input.value=tag.id;input.checked=true;
+        label.append(input,make("span","",tag.name));
+        $g("gallery-tag-options").append(label);
+      }
+      field.value="";$g("gallery-tag-create-row").hidden=true;
+    }catch(e){toast("error","新增标签失败",String(e.message||e));}
+    finally{button.disabled=false;}
+  }
+  let generationJob=null, generationRequest=0;
+  function closeGenerationInfo(){
+    const dialog=$g("gallery-generation-dialog");
+    if(dialog.open)dialog.close();
+  }
+  function renderGenerationInfo(job,item){
+    const host=$g("gallery-generation-content");
+    host.replaceChildren();
+    if(!job){host.append(make("p","","此图片没有可恢复的原始生图任务。旧版本已经删除的记录无法找回。"));return;}
+    const req=job.request||{},res=job.result||{};
+    const params=make("div","gallery-generation-params");
+    const field=(label,value,full=false)=>{
+      if(value==null||value==="")return;
+      const row=make("div","gallery-generation-field"+(full?" gallery-generation-field--full":""));
+      row.append(make("span","",label),make("span","",String(value)));params.append(row);
+    };
+    field("模型",res.model||item.model||job.profile_id);
+    field("生图服务",req.strata_image_profile||job.profile_id);
+    field("请求分辨率",req.size||job.requested_size);
+    field("实际分辨率",res.size||[item.width,item.height].filter(Boolean).join("×"));
+    field("步数",req.steps);field("Seed",req.seed);field("LoRA",req.strata_lora_id);
+    field("重绘强度",req.strata_denoise_strength);field("超分",req.strata_upscale);
+    field("自动重试",req.strata_auto_retry??0);field("超时也重试",req.strata_retry_timeout?"是":"否");
+    field("耗时",job.elapsed_s==null?null:job.elapsed_s+" 秒");
+    field("生成时间",job.created?new Date(job.created*1000).toLocaleString():null);
+    field("自然语言",req.natural_prompt,true);
+    field("实际 Prompt",req.prompt,true);
+    if(req.positive_prompt!==req.prompt)field("Positive Prompt",req.positive_prompt,true);
+    field("Negative Prompt",req.negative_prompt,true);
+    host.append(params);
+    if(job.hidden)host.append(make("span","muted small","原任务已从任务列表隐藏，生图信息仍保留。"));
+    const refs=req.strata_reference_assets||[];
+    host.append(make("strong","","参考图（"+refs.length+"）"));
+    if(!refs.length){host.append(make("span","muted small","无参考图"));return;}
+    const grid=make("div","gallery-generation-refs");
+    const showRefs=()=>{
+      grid.replaceChildren();
+      for(const [index,asset] of refs.entries()){
+        const tile=make("button","gallery-generation-ref");
+        tile.type="button";tile.title="查看参考图";
+        tile.setAttribute("aria-label","查看参考图 "+(index+1));
+        tile.onclick=()=>window.MikuchinImageStudio.showReferenceImages(refs,index);
+        const image=make("img","");image.alt=asset.name||"参考图";tile.append(image,make("div","",asset.name||"参考图"));
+        grid.append(tile);
+        void secure.load(image,"v1/mikuchin/image-job-reference/"+asset.id).catch(()=>{image.alt="参考图不可用";});
+      }
+    };
+    host.append(grid);
+    if(masked(item)&&!revealed){
+      const button=make("button","st-btn st-btn--secondary","显示参考图");button.type="button";button.onclick=showRefs;grid.append(button);
+    }else showRefs();
+  }
+  async function openGenerationInfo(){
+    const item=items[lightbox],dialog=$g("gallery-generation-dialog");
+    if(!item||dialog.open)return;
+    const seq=++generationRequest;generationJob=null;
+    const host=$g("gallery-generation-content");
+    secure.clearWithin(host);host.replaceChildren(make("p","","正在读取生图信息…"));
+    $g("gallery-generation-edit").disabled=$g("gallery-generation-retry").disabled=true;
+    dialog.showModal();
+    try{
+      const response=await fetch("v1/mikuchin/image-jobs?image_id="+encodeURIComponent(item.id),{headers:headers(),cache:"no-store"});
+      const data=await response.json();
+      if(!response.ok)throw Error(data.error?.message||"HTTP "+response.status);
+      if(seq!==generationRequest||!dialog.open)return;
+      generationJob=data.job||null;
+      renderGenerationInfo(generationJob,item);
+      $g("gallery-generation-edit").disabled=!generationJob||generationJob.state==="running";
+      $g("gallery-generation-retry").disabled=!generationJob||!["success","failed"].includes(generationJob.state);
+    }catch(e){
+      if(seq===generationRequest&&dialog.open)host.replaceChildren(make("p","","读取失败："+String(e.message||e)));
+    }
+  }
+  $g("gallery-generation-info").addEventListener("click",()=>void openGenerationInfo());
+  $g("gallery-generation-close").addEventListener("click",closeGenerationInfo);
+  $g("gallery-generation-dialog").addEventListener("close",()=>{
+    generationRequest++;generationJob=null;
+    secure.clearWithin($g("gallery-generation-content"));
+    $g("gallery-generation-content").replaceChildren();
+  });
+  $g("gallery-generation-edit").addEventListener("click",async()=>{
+    const job=generationJob,button=$g("gallery-generation-edit");
+    if(!job||button.disabled)return;
+    button.disabled=true;
+    try{
+      if(await window.MikuchinImageStudio?.editFromGallery(job)){
+        closeGenerationInfo();close();
+        $g("tab-btn-images").click();
+      }
+    }finally{button.disabled=false;}
+  });
+  $g("gallery-generation-retry").addEventListener("click",async()=>{
+    const job=generationJob,button=$g("gallery-generation-retry");
+    if(!job||button.disabled||!confirm("按原始参数和参考图重新提交生图任务？API 服务可能再次计费。"))return;
+    button.disabled=true;
+    try{await window.MikuchinImageStudio?.retryFromGallery(job);}
+    finally{button.disabled=false;}
+  });
   async function finishTagDialog() {
     const dialog=$g("gallery-tag-dialog"),ctx=tagDialog;tagDialog=null;
     if(!ctx||dialog.returnValue!=="confirm")return;
@@ -225,77 +345,148 @@
     $g("gallery-batch-nsfw").disabled = !selected.size;
     $g("gallery-delete-selected").textContent = selected.size ? "删除所选 (" + selected.size + ")" : "删除所选";
   }
+  function updateTagArrows(){
+    const strip=$g("gallery-tags"),prev=$g("gallery-tags-prev"),next=$g("gallery-tags-next");
+    if(!strip||!prev||!next)return;
+    const overflow=strip.scrollWidth>strip.clientWidth+2;
+    // Reserve both arrows together so their appearance cannot oscillate.
+    prev.hidden=next.hidden=!overflow;
+    prev.disabled=strip.scrollLeft<=1;
+    next.disabled=strip.scrollLeft+strip.clientWidth>=strip.scrollWidth-2;
+  }
+  function fitGalleryPage(width,height,gap,min,meta,forcedColumns=0){
+    const cols=forcedColumns||Math.max(1,Math.floor((width+gap)/(min+gap)));
+    const cardWidth=(width-gap*(cols-1))/cols;
+    const rowHeight=cardWidth+meta+1; // square media inside a 1px border
+    return Math.min(120,cols*Math.max(1,Math.floor((height+gap+Math.min(24,rowHeight*0.12))/(rowHeight+gap))));
+  }
+  function calculatePageSize(){
+    const grid=$g("gallery-grid"),view=$g("view-gallery"),panel=grid.closest(".gallery-panel");
+    if(view.hidden||!grid.clientWidth)return pageSize;
+    const style=getComputedStyle(grid),gap=parseFloat(style.columnGap)||0;
+    const panelStyle=getComputedStyle(panel);
+    // Measure the viewport and fixed layout chrome, not the previous category's cards.
+    const toolbar=panel.querySelector(".gallery-toolbar"),selection=$g("gallery-selection-bar");
+    const footer=panel.querySelector(".gallery-footer");
+    const px=(element,property)=>parseFloat(getComputedStyle(element)[property])||0;
+    const outer=element=>element.offsetHeight+px(element,"marginTop")+px(element,"marginBottom");
+    const available=view.clientHeight-px(panel,"marginTop")-px(panel,"marginBottom")
+      -px(panel,"paddingTop")-px(panel,"paddingBottom")-px(panel,"borderTopWidth")-px(panel,"borderBottomWidth")
+      -outer(toolbar)-(selection.hidden?0:outer(selection))-outer(footer);
+    const meta=parseFloat(style.getPropertyValue("--gallery-meta-height"))||54;
+    return fitGalleryPage(grid.clientWidth,available,gap,innerWidth<=760?125:168,meta,innerWidth<=400?2:0);
+  }
+  function pageNumbers(current,count){
+    const nums=new Set([1,count]);
+    if(current<=3){for(let n=1;n<=Math.min(3,count);n++)nums.add(n);}
+    else if(current>=count-2){for(let n=Math.max(1,count-2);n<=count;n++)nums.add(n);}
+    else for(let n=current-1;n<=Math.min(count,current+2);n++)nums.add(n);
+    const result=[];let previous=0;
+    for(const n of [...nums].sort((a,b)=>a-b)){
+      if(previous&&n>previous+1)result.push("…");
+      result.push(n);previous=n;
+    }
+    return result;
+  }
+  function renderPages(){
+    const host=$g("gallery-pages");if(!host)return;
+    const count=Math.max(1,Math.ceil(total/pageSize));
+    host.replaceChildren();
+    if(!total)return;
+    const button=(label,target,current=false)=>{
+      const b=make("button","",label);b.type="button";
+      if(current)b.setAttribute("aria-current","page");
+      b.disabled=target<1||target>count;
+      b.onclick=()=>void goPage(target);host.append(b);
+    };
+    if(page>1)button("« 上一页",page-1);
+    for(const n of pageNumbers(page,count)){
+      if(typeof n==="number")button(String(n),n,n===page);
+      else host.append(make("span","",n));
+    }
+    if(page<count)button("下一页 »",page+1);
+  }
+  async function goPage(target){
+    const count=Math.max(1,Math.ceil(total/pageSize));
+    if(target<1||target>count)return;
+    const intent=++pageIntent;page=target;render();
+    // Metadata is small; sequential batches preserve the global viewer index.
+    while(intent===pageIntent&&!$g("view-gallery").hidden&&items.length<Math.min(total,page*pageSize)){
+      if(loading){await new Promise(r=>setTimeout(r,50));continue;}
+      const before=items.length;await load(false);
+      if(items.length<=before)break;
+    }
+    if(intent===pageIntent)render();
+  }
   function render() {
-    const grid = $g("gallery-grid");
-    secure.clearWithin(grid);
-    grid.replaceChildren();
-    $g("gallery-count").textContent = total + " 张";
-    $g("gallery-empty").hidden = Boolean(items.length || loading);
-    $g("gallery-more").hidden = items.length >= total || !items.length;
-    for (const [index, item] of items.entries()) {
-      const active = selected.has(item.id);
-      const card = make("button","gallery-card" + (active?" gallery-selected":"") + (multi?" is-selecting":""));
-      card.type="button";
-      card.dataset.galleryId=item.id;
-      card.setAttribute("aria-label", "查看生成图片 " + (item.model || item.id));
-      card.setAttribute("aria-pressed", String(multi && active));
-      const frame = make("div","gallery-card-media");
-      const img = make("img",masked(item)?"gallery-blurred":"");
-      void secure.load(img,api + "/thumb/" + item.id).catch(() => {
-        img.alt = "缩略图需要鉴权，无法加载";
-      });
-      img.loading = index < 12 ? "eager" : "lazy";
-      img.decoding = "async";
-      img.alt = item.model || "生成图片";
-      frame.append(img);
-      if (item.nsfw && masked(item)) {
-        const shade = make("div","gallery-spoiler");
-        shade.append(make("span","", "NSFW · 已隐藏"));
-        frame.append(shade);
+    const grid=$g("gallery-grid");
+    $g("gallery-count").textContent=total+" 张";
+    $g("gallery-empty").hidden=Boolean(total||loading);
+    $g("gallery-more").hidden=true;
+    page=Math.min(page,Math.max(1,Math.ceil(total/pageSize)));
+    const start=(page-1)*pageSize,end=Math.min(items.length,start+pageSize);
+    const wanted=new Set();
+    for(let index=start;index<end;index++){
+      const item=items[index];if(!item)continue;
+      wanted.add(item.id);
+      let card=cards.get(item.id);
+      if(!card){
+        card=make("button","gallery-card");card.type="button";card.dataset.galleryId=item.id;
+        const frame=make("div","gallery-card-media"),img=make("img","");
+        img.decoding="async";frame.append(img);card.append(frame,make("div","gallery-card-meta"));
+        secure.observe(img,api + "/thumb/" + item.id);
+        card.addEventListener("click",()=>multi?toggle(item.id):open(items.findIndex(x=>x.id===item.id)));
+        cards.set(item.id,card);
       }
-      if (multi) frame.append(make("span","gallery-select-mark",active ? "✓" : ""));
-      if ((item.variant_count || 1) > 1) {
-        const badge=make("span","gallery-pair-badge",String(item.variant_count));
-        badge.title="原图和 4× 超分图，共 " + item.variant_count + " 张";
-        frame.append(badge);
-      }
+      const active=selected.has(item.id),frame=card.firstElementChild,img=frame.firstElementChild,desc=card.lastElementChild;
+      card.className="gallery-card"+(active?" gallery-selected":"")+(multi?" is-selecting":"");
+      card.setAttribute("aria-label","查看生成图片 "+(item.model||item.id));
+      card.setAttribute("aria-pressed",String(multi&&active));
+      img.className=masked(item)?"gallery-blurred":"";
+      img.alt=item.model||"生成图片";
+      // Keep the img and its Blob URL; only replace overlay and metadata.
+      while(frame.children.length>1)frame.lastElementChild.remove();
+      if(item.nsfw&&masked(item)){const shade=make("div","gallery-spoiler");shade.append(make("span","","NSFW · 已隐藏"));frame.append(shade);}
+      if(multi)frame.append(make("span","gallery-select-mark",active?"✓":""));
+      if((item.variant_count||1)>1){const badge=make("span","gallery-pair-badge",String(item.variant_count));badge.title="原图和 4× 超分图";frame.append(badge);}
       frame.append(make("span","gallery-source-label",sourceLabel(item.source)));
       if(item.favorite)frame.append(make("span","gallery-card-favorite","★"));
-      const desc = make("div","gallery-card-meta");
-      desc.append(make("strong","", item.model || "历史生成图片"));
-      desc.append(make("span","", dateLabel(item.created) + " · " + item.width + "×" + item.height));
-      card.append(frame, desc);
-      card.addEventListener("click", () => multi ? toggle(item.id) : open(index));
-      grid.append(card);
+      desc.replaceChildren(make("strong","",item.model||"历史生成图片"),make("span","",dateLabel(item.created)+" · "+item.width+"×"+item.height));
+      const at=grid.children[index-start];
+      if(at!==card)grid.insertBefore(card,at||null);
     }
-    setSelectionUI();
+    for(const [id,card] of cards){
+      if(!wanted.has(id)){secure.clearWithin(card);card.remove();cards.delete(id);}
+    }
+    setSelectionUI();renderPages();updateTagArrows();
   }
   function toggle(id) {
     if (selected.has(id)) selected.delete(id); else selected.add(id);
     render();
   }
   async function load(reset = true) {
-    if (loading) {if(reset)pendingReset=true;return;}
+    if (loading && !reset)return;
+    if(reset && listRequest)listRequest.abort();
     loading=true;
     const version=++fetchVersion;
-    if (reset) {
-      items=[];total=0;selected.clear();
-      if (lightbox !== -1) close();
-    }
-    const previousLength = items.length;
+    const request=new AbortController();listRequest=request;
+    const timer=setTimeout(()=>request.abort(),15000);
+    if (reset && lightbox !== -1) close();
+    const previousLength = reset ? 0 : items.length;
     $g("gallery-empty").hidden=true;
     $g("gallery-more").disabled=true;
     try {
       const query = new URLSearchParams({
         category,
         order:$g("gallery-order").value,
-        limit:String(limit),offset:String(items.length)
+        limit:String(limit),offset:String(reset?0:items.length)
       });
       const response = await fetch(api+"?"+query.toString(),
-        {headers:headers(),cache:"no-store"});
+        {headers:headers(),cache:"no-store",signal:request.signal});
       const answer = await response.json().catch(() => ({}));
       if (!response.ok) throw Error(answer.error?.message || "HTTP "+response.status);
-      if (fetchVersion !== version) return;
+      if (fetchVersion !== version || request.signal.aborted) return;
+      if(reset){items=[];selected.clear();if(lightbox===-1)pageSize=calculatePageSize();}
       const wasWaitingForPage = lightbox >= items.length && lightbox !== -1;
       total=answer.total || 0;
       tags=Array.isArray(answer.tags)?answer.tags:[];renderTags();
@@ -305,7 +496,7 @@
       if (lightbox === -1) render();
       else {
         $g("gallery-count").textContent = total + " 张";
-        $g("gallery-more").hidden = items.length >= total;
+        $g("gallery-more").hidden = true;
       }
       if (wasWaitingForPage && lightbox < items.length) showViewer();
       else if (!wasWaitingForPage && lightbox >= 0 && items.length > previousLength) prefetchNeighbors();
@@ -313,17 +504,19 @@
         $g("gallery-image-loading").textContent="暂时无法加载下一页，请向左滑返回";
       }
     } catch(e) {
-      toast("error","画廊加载失败",String(e.message||e),6000);
+      if(fetchVersion!==version)return;
+      toast("error","画廊加载失败",request.signal.aborted?"请求超时，请重试":String(e.message||e),6000);
       if (!items.length) $g("gallery-empty").textContent = "画廊加载失败，请检查服务连接";
       $g("gallery-empty").hidden=Boolean(items.length);
       if (lightbox >= items.length && lightbox !== -1) {
         $g("gallery-image-loading").textContent="加载失败，请返回上一张重试";
       }
     } finally {
-      loading=false;
-      if(pendingReset){pendingReset=false;void load(true);return;}
+      clearTimeout(timer);
+      if(fetchVersion!==version)return;
+      listRequest=null;loading=false;
       $g("gallery-more").disabled=false;
-      $g("gallery-more").hidden = items.length >= total;
+      $g("gallery-more").hidden = true;
       // Rapid gestures may have queued an index beyond one page. Keep
       // fetching in the background rather than blocking those gestures.
       if (lightbox >= items.length && lightbox < total && items.length > previousLength) {
@@ -343,7 +536,9 @@
   }
   function close() {
     if (lightbox === -1) return;
+    closeGenerationInfo();
     const id=items[lightbox]?.id;
+    page=Math.floor(lightbox/pageSize)+1;
     lightbox=-1;revealed=false;
     expectedFullSrc="";
     if (preloadTimer != null) {clearTimeout(preloadTimer);preloadTimer=null;}
@@ -359,6 +554,7 @@
     render();
     const from=$g("gallery-grid").querySelector('[data-gallery-id="'+id+'"]');
     from?.focus({preventScroll:true});
+    if(items.length<Math.min(total,page*pageSize))void goPage(page);
   }
   function showViewer() {
     if (lightbox === -1) return;
@@ -451,7 +647,7 @@
     if (lightbox === -1 || !items.length) return;
     const next=lightbox+delta;
     if (next>=total) lightbox=0;
-    else if (next<0) lightbox=items.length-1;
+    else if (next<0) lightbox=total-1;
     else lightbox=next;
     revealed=false;variant="upscaled";resetZoom();
     showViewer();
@@ -591,6 +787,12 @@
     try {
       const result=await request({action:"delete_variant",id:item.id,variant});
       const remaining=result.remaining;
+      const cleanup=[];
+      for(const id of result.deleted||[]){
+        cleanup.push(secure.forget("v1/images/files/"+id+".png"),secure.forget(api+"/thumb/"+id));
+        neighborPreloads.delete("v1/images/files/"+id+".png");
+      }
+      await Promise.all(cleanup);
       await load(true);
       const found=items.findIndex(entry=>entry.id===remaining);
       if(found!==-1) open(found);
@@ -605,19 +807,46 @@
     if (!n) return;
     if (!confirm("永久删除选中的 "+n+" 组作品？\n每组的原图与 4× 超分图将一起删除，聊天记录中引用的图片也可能失效。此操作不可撤销。")) return;
     try {
+      const viewing=lightbox!==-1 && ids.length===1 ? items[lightbox]?.id : null;
+      const deleted=new Set();
       let removed=0,groups=0,failed=0;
       for(let i=0;i<ids.length;i+=150){
         const result=await request({action:"delete",ids:ids.slice(i,i+150)});
+        for(const id of result.deleted||[])deleted.add(id);
         removed+=(result.deleted?.length||0);
         groups+=(result.deleted_groups||0);
         failed+=(result.failed?.length||0);
       }
       if (failed) toast("warn","部分图片未删除","已删除 "+removed+" 个文件，失败 "+failed+" 个",5000);
       else toast("success","删除完成","已删除 "+groups+" 组作品，共 "+removed+" 个文件");
-      secure.clearCache(); // A deleted image must not remain in the private byte cache.
-      if (lightbox!==-1) close();
+      // Keep unrelated warm blobs and in-flight neighbor requests intact.
+      for(const id of deleted){
+        const url="v1/images/files/"+id+".png";
+        secure.forget(url);
+        secure.forget(api+"/thumb/"+id);
+        neighborPreloads.delete(url);
+      }
       selected.clear();
-      await load(true);
+      if(viewing && deleted.has(viewing)){
+        // Keep the fullscreen DOM and position. Removing index i makes the
+        // following artwork occupy i; if it was the last, use the previous.
+        const index=items.findIndex(item=>item.id===viewing);
+        const current=items[lightbox]?.id;
+        items=items.filter(item=>item.id!==viewing);
+        total=Math.max(0,total-1);
+        if(!total){close();return;}
+        if(current&&current!==viewing&&items.some(item=>item.id===current))
+          lightbox=items.findIndex(item=>item.id===current);
+        else lightbox=Math.min(Math.max(index,0),total-1);
+        // Rebuild the hidden grid only on close, not on the switch path.
+        revealed=false;variant="upscaled";resetZoom();showViewer();
+        $g("gallery-count").textContent=total+" 张";
+        $g("gallery-more").hidden=true;
+        if(lightbox>=items.length)await load(false);
+      }else if(!viewing || failed){
+        if(lightbox!==-1)close();
+        await load(true);
+      }
     } catch(e) {toast("error","删除失败",String(e.message||e),6000);}
   }
   $g("gallery-select-mode").addEventListener("click",() => {
@@ -626,7 +855,7 @@
     render();
   });
   $g("gallery-select-all").addEventListener("click",()=> {
-    for (const item of items) selected.add(item.id);
+    for (const item of items.slice((page-1)*pageSize,page*pageSize)) selected.add(item.id);
     render();
   });
   $g("gallery-select-none").addEventListener("click",()=> {selected.clear();render();});
@@ -640,17 +869,20 @@
   $g("gallery-viewer-tags").addEventListener("click",()=>{const item=items[lightbox];if(item)void openTagDialog([item.id],true);});
   $g("gallery-favorite-star").addEventListener("click",()=>{const item=items[lightbox];if(item)void markFavorite([item.id],!item.favorite);});
   $g("gallery-tag-dialog").addEventListener("close",()=>void finishTagDialog());
-  $g("gallery-order").addEventListener("change",()=>load(true));
+  $g("gallery-tag-create").addEventListener("click",()=>{
+    $g("gallery-tag-create-row").hidden=false;$g("gallery-tag-create-name").focus();
+  });
+  $g("gallery-tag-create-save").addEventListener("click",()=>void createDialogTag());
+  $g("gallery-tag-create-name").addEventListener("keydown",event=>{
+    if(event.key==="Enter"){event.preventDefault();void createDialogTag();}
+  });
+  $g("gallery-order").addEventListener("change",()=>{pageIntent++;page=1;void load(true);});
   $g("gallery-show-nsfw").addEventListener("change",e=> {
     visibleNsfw=e.target.checked;render();if(lightbox!==-1)showViewer();
   });
-  $g("gallery-refresh").addEventListener("click",async()=>{
-    try {
-      const scan=await request({action:"repair"});
-      await load(true);
-      if(scan.added||scan.removed)toast("success","索引已同步","补入 "+scan.added+" 张，清理 "+scan.removed+" 条");
-    } catch(e){toast("error","刷新失败",String(e.message||e));}
-  });
+  $g("gallery-tags-prev").onclick=()=>$g("gallery-tags").scrollBy({left:-180,behavior:"smooth"});
+  $g("gallery-tags-next").onclick=()=>$g("gallery-tags").scrollBy({left:180,behavior:"smooth"});
+  $g("gallery-tags").addEventListener("scroll",updateTagArrows,{passive:true});
   $g("gallery-more").addEventListener("click",()=>load(false));
   $g("gallery-close").addEventListener("click",close);
   $g("gallery-viewer-download").addEventListener("click",async()=>{
@@ -685,7 +917,7 @@
       setChrome(!chromeVisible);
   });
   document.addEventListener("keydown",e=>{
-    if (lightbox===-1 || $g("gallery-tag-dialog")?.open) return;
+    if (lightbox===-1 || $g("gallery-tag-dialog")?.open || $g("gallery-generation-dialog")?.open) return;
     if(e.key==="Escape"){e.preventDefault();close();}
     else if(e.key==="ArrowLeft"){e.preventDefault();void shift(-1);}
     else if(e.key==="ArrowRight"){e.preventDefault();void shift(1);}
@@ -768,8 +1000,22 @@
     $g("gallery-image-loading").textContent="高清图加载失败，显示预览图";
     $g("gallery-image-loading").hidden=false;
   });
-  window.addEventListener("resize",()=>{if(lightbox!==-1){clampPan();applyZoom();}});
+  window.addEventListener("resize",()=>{
+    if(lightbox!==-1){clampPan();applyZoom();return;}
+    clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{
+      if($g("view-gallery").hidden)return;
+      const anchor=(page-1)*pageSize,next=calculatePageSize();
+      if(next!==pageSize){pageSize=next;void goPage(Math.floor(anchor/pageSize)+1);}
+      updateTagArrows();
+    },120);
+  });
   setInterval(()=>{if(lightbox!==-1)void checkUpscaleJobs();},2300);
-  window.MikuchinGallery={refresh:()=>load(true)};
-  if(location.hash==="#gallery")void load(true);
+  window.MikuchinGallery={refresh:async()=>{
+    await load(true);
+    if(items.length<Math.min(total,page*pageSize))await goPage(page);
+  },deactivate(){
+    pageIntent++;fetchVersion++;listRequest?.abort();listRequest=null;loading=false;
+    if(lightbox!==-1)close();
+  }};
+  if(location.hash==="#gallery")void window.MikuchinGallery.refresh();
 })();

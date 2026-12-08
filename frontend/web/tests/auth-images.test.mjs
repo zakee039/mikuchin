@@ -96,10 +96,43 @@ test("switching API identity clears private bytes and revokes visible URLs",asyn
 });
 
 test("gallery and task UI use authenticated image loading, not raw protected URLs",()=>{
-  assert.match(gallery,/secure\.load\(img,api \+ "\/thumb\/"/);
+  assert.match(gallery,/secure\.observe\(img,api \+ "\/thumb\/"/);
   assert.match(gallery,/secure\.load\(full,nextSrc\)/);
-  assert.match(studio,/MikuchinSecureImages\.load\(thumbnail/);
+  assert.match(studio,/MikuchinSecureImages\.observe\(thumbnail/);
   assert.match(studio,/MikuchinSecureImages\.load\(img/);
   assert.ok(html.indexOf("web/auth-images.js")<html.indexOf("web/gallery.js"));
   assert.ok(html.indexOf("web/auth-images.js")<html.indexOf("web/image-studio.js"));
+});
+
+test("forget only deleted image, retaining next-image preload and revoking deleted URLs",async()=>{
+  const {api,calls,image}=setup(), current=image(),next=image();
+  const a="v1/images/files/"+"a".repeat(32)+".png", b="v1/images/files/"+"b".repeat(32)+".png";
+  await api.load(current,a);await api.prefetch(b);
+  api.forget(a);
+  assert.equal(current.src,"");
+  await api.load(next,b);
+  assert.equal(calls.length,2);
+  assert.match(next.src,/^blob:/);
+});
+test("forget invalidates in-flight deleted image but preserves in-flight neighbor",async()=>{
+  const {api,calls,image}=setup(), current=image(),next=image();
+  const a="v1/images/files/"+"a".repeat(32)+".png", b="v1/images/files/"+"b".repeat(32)+".png";
+  const deleted=api.load(current,a),warm=api.prefetch(b);
+  api.forget(a);
+  await assert.rejects(deleted,/invalidated/);
+  await warm;await api.load(next,b);
+  assert.equal(calls.length,2);
+  assert.equal(current.src,"");
+});
+
+test("thumbnail cache survives more than 100 entries and full-image eviction",async()=>{
+  const {api,calls}=setup();
+  const thumb=i=>"v1/mikuchin/gallery/thumb/"+i.toString(16).padStart(32,"0");
+  const full=i=>"v1/images/files/"+i.toString(16).padStart(32,"0")+".png";
+  for(let i=0;i<445;i++)await api.prefetch(thumb(i));
+  for(let i=0;i<55;i++)await api.prefetch(full(i));
+  assert.equal(calls.length,500);
+  await api.prefetch(thumb(0));await api.prefetch(thumb(444));
+  assert.equal(calls.length,500);
+  await api.prefetch(full(0));assert.equal(calls.length,501);
 });

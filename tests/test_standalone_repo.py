@@ -7,7 +7,7 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_SHA = "ce7010d6cd1e15e6defed027360fd49de9afb246"
+PINNED_SHA = "7cef9524a6e938cc12a62da17e0380333938b05d"
 
 
 class NativeRepositoryTests(unittest.TestCase):

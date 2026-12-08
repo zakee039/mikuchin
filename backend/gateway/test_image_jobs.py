@@ -55,6 +55,118 @@ class ImageTaskTest(unittest.TestCase):
         self.jobs.queue.join()
         self.temp.cleanup()
 
+    def test_deleted_image_remains_successful_history(self):
+        created=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        job=self.jobs.listing(created["id"])
+        ids=job["result"]["image_ids"]
+        self.assertEqual(job["available_image_ids"],ids)
+        gallery.delete_many(self.jobs,ids)
+        job=self.jobs.listing(created["id"])
+        self.assertEqual(job["state"],"success")
+        self.assertEqual(job["result"]["image_ids"],ids)
+        self.assertEqual(job["available_image_ids"],[])
+        self.assertEqual(job["missing_image_ids"],ids)
+        self.assertEqual(self.jobs.listing(kind="generate")["jobs"][0]["missing_image_ids"],ids)
+
+    def test_gallery_provenance_survives_hide_and_variant_deletion(self):
+        created=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        job=self.jobs.listing(created["id"])
+        image_id=job["result"]["image_ids"][0]
+        self.assertEqual(self.jobs.for_image(image_id)["job"]["id"],created["id"])
+        out=io.BytesIO()
+        Image.new("RGB",(80,48),"white").save(out,format="PNG")
+        cover=gallery.attach_upscaled(self.jobs,image_id,out.getvalue())
+        self.assertEqual(self.jobs.for_image(cover)["job"]["id"],created["id"])
+        self.assertEqual(self.jobs.delete(created["id"])["purged"],0)
+        self.assertEqual(self.jobs.listing(kind="generate")["jobs"],[])
+        self.assertTrue(self.jobs.for_image(cover)["job"]["hidden"])
+        self.assertEqual(self.jobs.gallery_delete(ident=cover,variant="original")["purged_jobs"],0)
+        self.assertEqual(self.jobs.for_image(cover)["job"]["request"],job["request"])
+        self.assertEqual(self.jobs.gallery_delete([cover])["purged_jobs"],1)
+        self.assertEqual(self.jobs.listing(created["id"])["state"],"unknown")
+        with self.jobs._db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM job_images").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM job_events").fetchone()[0],0)
+
+    def test_gallery_delete_first_and_list_cap_does_not_evict(self):
+        created=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        ident=created["id"]
+        job=self.jobs.listing(ident)
+        image_id=job["result"]["image_ids"][0]
+        with self.jobs._db() as db:
+            for _ in range(1001):
+                self.jobs._insert(db,job["request"],"draft")
+        self.assertEqual(len(self.jobs.listing(kind="generate",limit=1000)["jobs"]),1000)
+        self.assertEqual(self.jobs.for_image(image_id)["job"]["id"],ident)
+        with self.jobs._db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0],1002)
+        self.assertEqual(self.jobs.gallery_delete([image_id])["purged_jobs"],0)
+        self.assertEqual(self.jobs.listing(ident)["state"],"success")
+        self.assertEqual(self.jobs.delete(ident)["purged"],1)
+        self.assertEqual(self.jobs.listing(ident)["state"],"unknown")
+
+    def test_clear_completed_retains_images_and_retry_hidden_source(self):
+        created=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        ident=created["id"]
+        image_id=self.jobs.listing(ident)["result"]["image_ids"][0]
+        self.assertEqual(self.jobs.delete(clear=True)["purged"],0)
+        hidden=self.jobs.for_image(image_id)["job"]
+        self.assertTrue(hidden["hidden"])
+        copy=self.jobs.submit({"action":"draft","copy_id":ident})
+        self.assertEqual(copy["request"],hidden["request"])
+        newer=self.jobs.submit({"action":"retry","id":ident})
+        self.jobs.queue.join()
+        self.assertNotEqual(newer["id"],ident)
+        self.assertTrue(self.jobs.listing(ident)["hidden"])
+
+    def test_failed_edit_and_retry_replace_only_after_success(self):
+        provider=self.jobs._provider
+        self.jobs._provider=mock.Mock(side_effect=image_providers.ImageProviderError("offline"))
+        failed=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        ident=failed["id"]
+        self.assertEqual(self.jobs.listing(ident)["state"],"failed")
+        with mock.patch.object(self.jobs,"_insert",side_effect=ValueError("insert failed")):
+            with self.assertRaisesRegex(ValueError,"insert failed"):
+                self.jobs.submit({"action":"draft","copy_id":ident})
+        self.assertEqual(self.jobs.listing(ident)["state"],"failed")
+        calls=self.jobs._provider.call_count
+        draft=self.jobs.submit({"action":"draft","copy_id":ident})
+        self.assertNotEqual(draft["id"],ident)
+        self.assertEqual(draft["deleted_original_id"],ident)
+        self.assertEqual(draft["state"],"draft")
+        self.assertEqual(self.jobs.listing(ident)["state"],"unknown")
+        self.assertEqual(draft["request"],self.jobs.listing(draft["id"])["request"])
+        self.assertEqual(self.jobs._provider.call_count,calls)
+        failed2=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        self.jobs._provider=provider
+        newer=self.jobs.submit({"action":"retry","id":failed2["id"]})
+        self.jobs.queue.join()
+        self.assertEqual(newer["deleted_original_id"],failed2["id"])
+        self.assertEqual(self.jobs.listing(failed2["id"])["state"],"unknown")
+        self.assertEqual(self.jobs.listing(newer["id"])["state"],"success")
+        copy=self.jobs.submit({"action":"draft","copy_id":newer["id"]})
+        self.assertNotIn("deleted_original_id",copy)
+        self.assertEqual(self.jobs.listing(newer["id"])["state"],"success")
+
+    def test_failed_edit_retains_surviving_gallery_provenance(self):
+        created=self.jobs.submit({"request":self.request})
+        self.jobs.queue.join()
+        ident=created["id"]
+        image=self.jobs.listing(ident)["result"]["image_ids"][0]
+        with self.jobs._db() as db:
+            db.execute("UPDATE jobs SET state='failed' WHERE id=?",(ident,))
+        copy=self.jobs.submit({"action":"draft","copy_id":ident})
+        self.assertEqual(copy["deleted_original_id"],ident)
+        self.assertTrue(self.jobs.for_image(image)["job"]["hidden"])
+        self.assertNotIn(ident,[j["id"] for j in self.jobs.listing()["jobs"]])
+        self.assertEqual(self.jobs.gallery_delete([image])["purged_jobs"],1)
+
     def test_auto_retry_success_and_timeout_opt_in(self):
         for exc, timeout, retries, expected_calls, expected_state in [
             (image_providers.RetryableImageProviderError("429"), False, 3, 2, "success"),
@@ -167,6 +279,9 @@ class ImageTaskTest(unittest.TestCase):
         self.assertNotIn("events", store.listing()["jobs"][0])
         self.assertEqual(store.listing(created["id"], session_id="0"*32)["state"], "unknown")
         store.delete(created["id"])
+        with store._db() as db:
+            self.assertGreater(db.execute("SELECT count(*) FROM job_events").fetchone()[0], 0)
+        store.gallery_delete(finished["result"]["image_ids"])
         with store._db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM job_events").fetchone()[0], 0)
         self.assertIsNotNone(finished["started_at"])

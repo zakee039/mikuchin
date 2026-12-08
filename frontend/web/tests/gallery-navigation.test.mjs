@@ -153,7 +153,7 @@ test("a fetched metadata page fills the pending slot without rebuilding gallery 
   ctx.items = [{id:"a"},{id:"b"}];
   ctx.total = 4;
   ctx.lightbox = 2;
-  ctx.fetchVersion = 0;
+  ctx.fetchVersion = 0;ctx.listRequest=null;ctx.AbortController=AbortController;ctx.clearTimeout=()=>{};
   ctx.selected = new Set();
   ctx.limit = 60;
   ctx.api = "v1/mikuchin/gallery";
@@ -169,7 +169,7 @@ test("a fetched metadata page fills the pending slot without rebuilding gallery 
     painted.push("pending slot filled");
     originalShowViewer();
   };
-  ctx.setTimeout = () => assert.fail("a second page should not be required");
+  ctx.setTimeout = (_fn,ms) => {assert.equal(ms,15000);return 1;};
   vm.runInContext(loadCode, ctx, {filename:"gallery.js load"});
   const task = ctx.load(false);
   assert.equal(ctx.lightbox, 2, "target position exists before response");
@@ -180,4 +180,58 @@ test("a fetched metadata page fills the pending slot without rebuilding gallery 
   assert.equal(ctx.items[2].id, "c");
   assert.deepEqual(painted, ["pending slot filled"]);
   assert.equal(ctx.secure.path(ctx.$g("gallery-full")), "v1/images/files/c.png");
+});
+
+test("deleting current artwork keeps viewer on next, then falls back to previous at end", async()=>{
+  const ctx=harness();
+  ctx.items=[{id:"a"},{id:"b"},{id:"c"}];ctx.total=3;ctx.lightbox=1;
+  ctx.selected=new Set();ctx.neighborPreloads=new Map();ctx.confirm=()=>true;
+  ctx.toast=()=>{};ctx.secure.forget=url=>ctx.changes.push(["forget",url]);ctx.render=()=>assert.fail("must not rebuild grid behind open viewer");
+  ctx.neighborPreloads.set("v1/images/files/c.png",true);
+  ctx.request=async({ids})=>({deleted:ids,deleted_groups:1,failed:[]});
+  ctx.close=()=>{ctx.lightbox=-1;};
+  ctx.load=async()=>assert.fail("should not reload gallery");
+  vm.runInContext(functionBlock("  async function deleteImages(ids) {",'  $g("gallery-select-mode").addEventListener'),ctx);
+  await ctx.deleteImages(["b"]);
+  assert.equal(ctx.lightbox,1);assert.equal(ctx.items[1].id,"c");assert.equal(ctx.total,2);
+  assert.equal(ctx.neighborPreloads.has("v1/images/files/c.png"),true);
+  assert.deepEqual(ctx.changes.filter(x=>x[0]==="forget"),[["forget","v1/images/files/b.png"],["forget","v1/mikuchin/gallery/thumb/b"]]);
+  await ctx.deleteImages(["c"]);
+  assert.equal(ctx.lightbox,0);assert.equal(ctx.items[0].id,"a");
+  await ctx.deleteImages(["a"]);
+  assert.equal(ctx.lightbox,-1);assert.equal(ctx.total,0);
+});
+test("new tag from open tagging dialog is checked without clearing existing checks",async()=>{
+  const nodes=new Map();
+  const get=id=>{if(!nodes.has(id))nodes.set(id,{value:"",hidden:false,children:[],append(...x){this.children.push(...x)}});return nodes.get(id)};
+  get("gallery-tag-create-name").value="new";
+  get("gallery-tag-dialog").open=true;
+  get("gallery-tag-options").children=[{checked:true,value:"old"}];
+  const ctx={$g:get,tags:[{id:"new",name:"new"}],make:()=>({append(...x){this.children=x}}),toast:()=>assert.fail("unexpected error"),mutateTag:async()=>({tag_id:"new"})};
+  vm.createContext(ctx);
+  vm.runInContext(functionBlock("  async function createDialogTag() {","  let generationJob=null"),ctx);
+  await ctx.createDialogTag();
+  assert.equal(get("gallery-tag-options").children[0].checked,true);
+  const label=get("gallery-tag-options").children[1];
+  assert.equal(label.children[0].checked,true);
+  assert.equal(label.children[0].value,"new");
+  assert.equal(get("gallery-tag-create-row").hidden,true);
+});
+
+test("page numbering matches compact first, middle and last page layouts",()=>{
+  const ctx={};vm.createContext(ctx);
+  vm.runInContext(functionBlock("  function pageNumbers(","  function renderPages("),ctx);
+  assert.deepEqual(Array.from(ctx.pageNumbers(1,13)),[1,2,3,"…",13]);
+  assert.deepEqual(Array.from(ctx.pageNumbers(5,13)),[1,"…",4,5,6,7,"…",13]);
+  assert.deepEqual(Array.from(ctx.pageNumbers(13,13)),[1,"…",11,12,13]);
+});
+
+test("page capacity is independent of category size and existing cards",()=>{
+  const ctx={};vm.createContext(ctx);
+  vm.runInContext(functionBlock("  function fitGalleryPage(","  function pageNumbers("),ctx);
+  assert.equal(ctx.fitGalleryPage(1260,470,13,168,54),14);
+  assert.equal(ctx.fitGalleryPage(1274,450,13,168,54),14);
+  assert.equal(ctx.fitGalleryPage(1260,270,13,168,54),7);
+  assert.equal(ctx.fitGalleryPage(330,500,9,125,51,2),4);
+  assert.doesNotMatch(functionBlock("  function calculatePageSize(){","  function pageNumbers("),/gallery-card|grid.getBoundingClientRect|scrollTop/);
 });

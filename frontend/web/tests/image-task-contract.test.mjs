@@ -11,13 +11,16 @@ function block(a,b) {
 }
 
 const actionCode=block("  function updateTaskActions(row, job) {", "  function renderTaskRows() {");
-const editCode=block("  async function editTask(job) {", "  async function copyTaskError(");
+const editCode=block("  function applyTaskReplacement(created){", "  async function copyTaskError(");
 
 function harness() {
   const calls=[], copied=[];
   const context={
     calls,copied,
     taskRecords:new Map(),
+    taskRows:new Map(),
+    jobListRequest:null,jobListLoading:false,
+    window:{MikuchinSecureImages:{clearWithin:()=>{}}},
     draftTimer:null,
     draftWrites:Promise.resolve(),
     activeJob:job=>job.state==="running",
@@ -25,8 +28,8 @@ function harness() {
     jobCommand:async body=>{
       calls.push(["api",body]);
       return {id:"new-task", state:body.action==="retry"?"running":"draft",
-        ...(body.action==="retry" && context.taskRecords.get(body.id)?.state==="failed" ?
-          {deleted_original_id:body.id} : {}), request:{prompt:"hello"}};
+        ...(context.taskRecords.get(body.action==="retry"?body.id:body.copy_id)?.state==="failed" ?
+          {deleted_original_id:body.action==="retry"?body.id:body.copy_id} : {}), request:{prompt:"hello"}};
     },
     loadTaskForm:async data=>{calls.push(["load-form",data.id]);},
     renderTaskRows:()=>calls.push(["render"]),
@@ -93,7 +96,22 @@ test("retrying a failed job destroys the failed row only after submission succee
   assert.equal(ctx.taskRecords.has("source"),false);
   assert.equal(ctx.taskRows.has("source"),false);
   assert.equal(ctx.taskRecords.get("new-task")?.state,"running");
-  assert.ok(ctx.calls.some(entry=>entry[0]==="toast"&&entry.join(" ").includes("原失败任务记录已删除")));
+  assert.ok(ctx.calls.some(entry=>entry[0]==="toast"&&entry.join(" ").includes("原失败任务已从列表移除")));
+});
+
+test("editing a failed task removes the old row and cancels a stale list poll",async()=>{
+  const ctx=harness(),failed={id:"source",state:"failed"};
+  ctx.taskRecords.set("source",failed);
+  ctx.taskRows.set("source",{});
+  let cancelled=false;
+  ctx.jobListRequest={abort(){cancelled=true;}};
+  ctx.jobListLoading=true;
+  await ctx.editTask(failed);
+  assert.equal(cancelled,true);
+  assert.equal(ctx.taskRecords.has("source"),false);
+  assert.equal(ctx.taskRows.has("source"),false);
+  assert.equal(ctx.taskRecords.get("new-task")?.state,"draft");
+  assert.ok(ctx.calls.some(r=>r[0]==="load-form"));
 });
 
 test("failed submission does not delete a failed source or show success",async()=>{

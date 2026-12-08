@@ -74,10 +74,15 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 
 let tab = "chat";
 function showTab(name) {
+  const previous = tab;
   tab = ["chat", "images", "gallery", "characters", "monitor", "settings", "about"].includes(name) ? name : "chat";
+  if(previous!==tab){
+    if(previous==="images")window.MikuchinImageStudio?.deactivate?.();
+    if(previous==="gallery")window.MikuchinGallery?.deactivate?.();
+  }
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
   for (const v of ["chat", "images", "gallery", "characters", "monitor", "settings", "about"]) $(`view-${v}`).hidden = v !== tab;
-  if (tab === "images") $("img-natural").focus();
+  if (tab === "images" && !matchMedia("(max-width: 760px)").matches) $("img-natural").focus({preventScroll:true});
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   // Opening Chat on a phone should not summon the software keyboard.
   if (tab === "chat" && !matchMedia("(max-width: 760px)").matches) $("input").focus();
@@ -86,6 +91,7 @@ function showTab(name) {
     void window.MikuchinLocalModels?.refresh();}
   if (tab === "images") void window.MikuchinImageStudio?.refresh();
   if (tab === "gallery") void window.MikuchinGallery?.refresh();
+  if (tab === "settings") void window.MikuchinChatApi?.refresh();
   if (tab === "characters" && window.polyCharactersLoad) window.polyCharactersLoad();
   if (lastMetrics) render(lastMetrics);
   else if (tab === "about") renderAbout({}, {}, {});
@@ -102,7 +108,7 @@ function headers(json = false) {
   return h;
 }
 $("api-key").value = store.get("apikey", "");
-$("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); toast("success", "API key saved", "Kept in this browser only."); void loadHealth(); enableServerSessions(); window.polyCharactersLoad?.(); window.MikuchinImageStudio?.refresh(); window.MikuchinChatApi?.refresh(); };
+$("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); window.MikuchinSecureImages?.clearCache(true); toast("success", "API key saved", "Kept in this browser only."); void loadHealth(); enableServerSessions(); window.polyCharactersLoad?.(); window.MikuchinImageStudio?.refresh(); window.MikuchinChatApi?.refresh(); };
 
 let health = {model: "strata", images: false, max_context: 0};
 // Chat image generation is routed through authenticated ImageJobStore tasks.
@@ -118,7 +124,7 @@ async function loadHealth() {
     $("chat-empty-sub").textContent = `${health.model} ${tail}`;
     window.MikuchinChatApi?.refresh();
     $("tab-btn-images").hidden = !health.image_generation;
-    if (location.hash === "#images" && health.image_generation) showTab("images");
+    if (location.hash === "#images" && health.image_generation && tab !== "images") showTab("images");
   } catch (e) {
     setTimeout(loadHealth, 2000);
   }

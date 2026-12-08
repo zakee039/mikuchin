@@ -151,3 +151,18 @@
 @media(max-width:520px){.img-row--primary>.st-field{min-width:0;flex-basis:calc(50% - 6px)}.img-row--primary>.img-model-field,.img-row--primary>.img-retry-field,.img-row--primary>.img-standard-field{flex-basis:100%}}
 
 #img-parse[hidden],#img-adapt-note[hidden]{display:none!important}
+
+/* The original finished-image viewer is a native modal so it can stack
+   above the gallery generation-information modal without closing it. */
+dialog.img-job-viewer{box-sizing:border-box;margin:0;width:100%;height:100%;max-width:none;max-height:none;border:0;color:#fff;overflow:hidden}
+dialog.img-job-viewer:not([open]){display:none!important}
+dialog.img-job-viewer::backdrop{background:#080c12}
+.img-job-viewer-caption{position:absolute;top:16px;left:50%;transform:translateX(-50%);max-width:calc(100% - 112px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;color:#fff}
+.img-job-viewer-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;background:#172125d9;color:#fff;border:1px solid #fff5;border-radius:8px;font-size:26px;padding:6px 12px;cursor:pointer}
+#img-job-viewer-prev{left:12px}#img-job-viewer-next{right:12px}
+.img-job-viewer-nav:disabled{opacity:.3;cursor:default}
+#img-job-viewer-status{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#172125e8;color:#fff;padding:10px 14px;border-radius:8px;text-align:center}
+.img-job-viewer [hidden],.img-job-reference-actions[hidden]{display:none!important}
+.img-ref-open{display:block;background:transparent;border:0;padding:0;cursor:zoom-in}
+.img-ref-count{pointer-events:none}
+.gallery-generation-ref{display:grid;gap:4px;padding:0;border:0;background:transparent;color:inherit;text-align:left;cursor:zoom-in}

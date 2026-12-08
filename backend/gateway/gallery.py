@@ -198,6 +198,14 @@ def _main_id(c, ident):
     return ident
 
 
+def variant_links(svc):
+    """Read existing variant edges without rebuilding or deleting any index rows."""
+    if not (_root(svc) / "gallery-index.sqlite3").is_file():
+        return []
+    with _LOCK, _db(svc) as c:
+        return [(r["id"],r["parent_id"]) for r in c.execute(
+            "SELECT id,parent_id FROM images WHERE parent_id != ''")]
+
 def _members(c, main_id):
     rows = c.execute(
         "SELECT id FROM images WHERE id=? OR parent_id=? ORDER BY id",

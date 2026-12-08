@@ -33,7 +33,7 @@
   const taskRows = new Map();
   const taskNsfw = new Map();
   const taskNsfwPending = new Set();
-  let jobListLoading = false;
+  let jobListLoading = false, jobListRequest = null, modelListRequest = null;
   let openedTaskImage = "";
   let openedTaskRevealed = false;
   let restoredImageJobs = false;
@@ -194,14 +194,16 @@
   }
   async function refresh() {
     const select = get("img-model");
-    if (!restoredImageJobs) {
-      restoredImageJobs = true;
-      void refreshImageJobs();
-    }
+    restoredImageJobs = true;
+    void refreshImageJobs();
+    modelListRequest?.abort();
+    const request=new AbortController();modelListRequest=request;
+    const timer=setTimeout(()=>request.abort(),15000);
     try {
-      const r = await fetch("v1/mikuchin/image-models", {headers: headers(), cache: "no-store"});
+      const r = await fetch("v1/mikuchin/image-models", {headers: headers(), cache: "no-store",signal:request.signal});
       if (!r.ok) throw Error(`HTTP ${r.status}`);
       const data = await r.json();
+      if(request.signal.aborted || modelListRequest!==request)return;
       if (!Array.isArray(data.models) || !data.models.length) throw Error("No image models configured");
       if (catalog.length) { suspendDraft = true;saveDraft();suspendDraft = false; }
       catalog = data.models;
@@ -227,9 +229,11 @@
       void tryRestoreDraft();
       if (!working) get("img-hint").textContent = model()?.family === "api" ? "API 服务已就绪" : "每次仅生成一张图片；生成图像与聊天请求会相互等待。";
     } catch (e) {
-      console.warn("Image model list:", e);
-      get("img-hint").textContent = "请填写 API 密钥后查看生图模型";
-    }
+      if(modelListRequest===request){
+        console.warn("Image model list:", e);
+        get("img-hint").textContent = "无法读取生图模型，请检查连接后重试";
+      }
+    }finally{clearTimeout(timer);if(modelListRequest===request)modelListRequest=null;}
   }
 
   const referenceMode = () => model()?.reference_mode || "none";
@@ -246,6 +250,12 @@
       tile.className = "img-ref-tile" + (index >= allowed ? " inactive" : "");
       const image = document.createElement("img");
       image.src = item.objectUrl; image.alt = item.name;
+      const preview = document.createElement("button");
+      preview.type="button";preview.className="img-ref-open";preview.title="查看参考图";
+      preview.setAttribute("aria-label","查看参考图 "+(index+1));
+      preview.append(image);
+      preview.onclick=()=>showReferenceImages(references.map(ref=>({name:ref.name,objectUrl:ref.objectUrl})),index);
+
       const badge = document.createElement("span");
       badge.className = "img-ref-count"; badge.textContent = String(index + 1);
       const name = document.createElement("span");
@@ -267,7 +277,7 @@
         reference = references[0] || null;
         refreshReferenceHint(); saveDraft();
       };
-      buttons.append(move, remove); tile.append(image, badge, name, buttons); container.append(tile);
+      buttons.append(move, remove); tile.append(preview, badge, name, buttons); container.append(tile);
     });
   }
   function refreshReferenceHint() {
@@ -687,7 +697,7 @@
     const errorSummary = part("summary", "img-job-error-toggle", "查看错误详情");
     errorDetails.append(errorSummary, part("div", "img-job-error-text"));
     info.append(top, part("div", "img-job-prompt"), part("div", "img-job-phase"),
-      errorDetails, part("div", "img-job-ops"));
+      errorDetails, part("div", "img-job-reference-actions"), part("div", "img-job-ops"));
     row.append(info, part("div", "img-job-output", "尚无图片"));
     taskRows.set(job.id, row);
     return row;
@@ -695,8 +705,10 @@
   function inspectNsfw(imageId) {
     if (taskNsfw.has(imageId) || taskNsfwPending.has(imageId)) return;
     taskNsfwPending.add(imageId);
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),12000);
     fetch("v1/mikuchin/gallery/item?id=" + encodeURIComponent(imageId),
-      {headers: headers(), cache:"no-store"}).then(async response => {
+      {headers: headers(), cache:"no-store",signal:controller.signal}).then(async response => {
       if (!response.ok) throw Error("gallery metadata unavailable");
       const item = await response.json();
       taskNsfw.set(imageId, Boolean(item.nsfw));
@@ -707,41 +719,111 @@
       }
       renderTaskRows();
     }).catch(() => { /* Unknown NSFW status: cover until metadata is available. */ })
-      .finally(() => taskNsfwPending.delete(imageId));
+      .finally(() => {clearTimeout(timer);taskNsfwPending.delete(imageId);});
   }
+  const imageViewer=get("img-job-viewer");
+  const viewerImage=get("img-job-viewer-image");
+  let referenceViewer=null,viewerSequence=0,viewerReturnFocus=null;
+  function openSharedViewer(label){
+    if(!imageViewer.open){
+      viewerReturnFocus=document.activeElement;
+      imageViewer.hidden=false;imageViewer.showModal();
+    }
+    imageViewer.setAttribute("aria-label",label);
+    get("img-job-viewer-close").focus({preventScroll:true});
+  }
+  function referencePath(asset){
+    return /^[a-f0-9]{64}$/.test(asset?.id||"")?"v1/mikuchin/image-job-reference/"+asset.id:null;
+  }
+  function showReferenceImages(assets,index=0){
+    if(!Array.isArray(assets)||!assets.length)return;
+    if(imageViewer.open)closeTaskImage();
+    referenceViewer={assets:assets.slice(),index:Math.max(0,Math.min(assets.length-1,index))};
+    openedTaskImage="";openedTaskRevealed=false;
+    get("img-job-viewer-spoiler").hidden=true;
+    viewerImage.classList.remove("img-job-nsfw");
+    openSharedViewer("查看参考图");
+    renderReferenceImage();
+  }
+  function renderReferenceImage(){
+    if(!referenceViewer)return;
+    const {assets,index}=referenceViewer,asset=assets[index],seq=++viewerSequence;
+    const status=get("img-job-viewer-status"),caption=get("img-job-viewer-caption");
+    window.MikuchinSecureImages.release(viewerImage);viewerImage.removeAttribute("src");
+    viewerImage.alt=asset.name||"参考图";
+    caption.hidden=false;caption.textContent=(index+1)+" / "+assets.length+" · "+viewerImage.alt;
+    const prev=get("img-job-viewer-prev"),next=get("img-job-viewer-next");
+    prev.hidden=next.hidden=assets.length<2;prev.disabled=index===0;next.disabled=index===assets.length-1;
+    status.hidden=false;status.textContent="正在加载参考图…";
+    const current=()=>seq===viewerSequence&&referenceViewer&&imageViewer.open;
+    if(asset.objectUrl&&asset.objectUrl.startsWith("blob:")){
+      viewerImage.src=asset.objectUrl;status.hidden=true;return;
+    }
+    const path=referencePath(asset);
+    if(!path){status.textContent="参考图不可用";return;}
+    void window.MikuchinSecureImages.load(viewerImage,path).then(ok=>{
+      if(current()&&ok)status.hidden=true;
+    }).catch(()=>{if(current())status.textContent="参考图加载失败，可能已删除或连接异常";});
+  }
+  function shiftReference(delta){
+    if(!referenceViewer)return;
+    const next=referenceViewer.index+delta;
+    if(next<0||next>=referenceViewer.assets.length)return;
+    referenceViewer.index=next;renderReferenceImage();
+  }
+  get("img-job-viewer-prev").onclick=()=>shiftReference(-1);
+  get("img-job-viewer-next").onclick=()=>shiftReference(1);
   function showTaskImage(imageId) {
     if (!validImageId(imageId)) return;
+    if([...taskRecords.values()].some(job=>job.missing_image_ids?.includes(imageId))){toast("info","图片已删除");return;}
+    if(imageViewer.open)closeTaskImage();
+    referenceViewer=null;
     openedTaskImage = imageId;
     openedTaskRevealed = false;
     const img = get("img-job-viewer-image");
     void window.MikuchinSecureImages.load(img,"v1/images/files/" + imageId + ".png")
-      .catch(() => toast("error","图片加载失败","请检查客户端鉴权和服务状态",5000));
+      .catch(() => {
+        if(openedTaskImage!==imageId)return;
+        closeTaskImage();
+        void refreshImageJobs();
+        toast("error","图片无法查看","图片可能已删除，或服务暂时不可用",5000);
+      });
     const unmasked = taskNsfw.has(imageId) &&
       (!taskNsfw.get(imageId) || get("gallery-show-nsfw").checked);
     img.classList.toggle("img-job-nsfw", !unmasked);
     get("img-job-viewer-spoiler").hidden = unmasked;
-    get("img-job-viewer").hidden = false;
-    get("img-job-viewer-close").focus();
+    openSharedViewer("查看生成图片");
     inspectNsfw(imageId);
   }
-  function closeTaskImage() {
-    get("img-job-viewer").hidden = true;
-    window.MikuchinSecureImages.release(get("img-job-viewer-image"));
-    openedTaskImage = "";
-    openedTaskRevealed = false;
+  function resetSharedViewer(){
+    viewerSequence++;
+    referenceViewer=null;
+    window.MikuchinSecureImages.release(viewerImage);viewerImage.removeAttribute("src");
+    viewerImage.classList.remove("img-job-nsfw");
+    for(const id of ["img-job-viewer-caption","img-job-viewer-prev","img-job-viewer-next","img-job-viewer-status","img-job-viewer-spoiler"])get(id).hidden=true;
+    imageViewer.hidden=true;openedTaskImage="";openedTaskRevealed=false;
+    const focus=viewerReturnFocus;viewerReturnFocus=null;
+    if(focus?.isConnected)focus.focus({preventScroll:true});
   }
+  function closeTaskImage(){
+    if(imageViewer.open)imageViewer.close();
+    resetSharedViewer();
+  }
+  imageViewer.addEventListener("close",()=>{if(!imageViewer.open&&!imageViewer.hidden)resetSharedViewer();});
+  imageViewer.addEventListener("cancel",event=>{event.preventDefault();closeTaskImage();});
   get("img-job-viewer-close").addEventListener("click", closeTaskImage);
-  get("img-job-viewer").addEventListener("click", event => {
-    if (event.target.id === "img-job-viewer") closeTaskImage();
+  imageViewer.addEventListener("click", event => {
+    if (event.target===imageViewer) closeTaskImage();
   });
   get("img-job-viewer-reveal").addEventListener("click", () => {
     openedTaskRevealed = true;
     get("img-job-viewer-spoiler").hidden = true;
-    get("img-job-viewer-image").classList.remove("img-job-nsfw");
+    viewerImage.classList.remove("img-job-nsfw");
   });
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !get("img-job-viewer").hidden) {
-      event.preventDefault(); closeTaskImage();
+  imageViewer.addEventListener("keydown",event=>{
+    if(event.key==="Escape"){event.preventDefault();event.stopPropagation();closeTaskImage();}
+    else if(referenceViewer&&["ArrowLeft","ArrowRight"].includes(event.key)){
+      event.preventDefault();event.stopPropagation();shiftReference(event.key==="ArrowLeft"?-1:1);
     }
   });
 
@@ -752,6 +834,19 @@
     return button;
   }
 
+  function applyTaskReplacement(created){
+    // Discard a poll that may have captured the pre-replacement list.
+    const request=jobListRequest;jobListRequest=null;jobListLoading=false;request?.abort();
+    if(created.deleted_original_id){
+      const id=created.deleted_original_id;
+      taskRecords.delete(id);
+      window.MikuchinSecureImages.clearWithin(taskRows.get(id));
+      taskRows.delete(id);
+    }
+    taskRecords.set(created.id,created);
+    renderTaskRows();
+  }
+
   async function editTask(job) {
     // Draft keeps its ID and moves to top; all other statuses create a new draft.
     try {
@@ -759,26 +854,23 @@
       else await draftWrites;
       const copy = await jobCommand(job.state === "draft" ?
         {action:"draft",id:job.id} : {action:"draft",copy_id:job.id});
+      applyTaskReplacement(copy);
       await loadTaskForm(copy);
-      taskRecords.set(copy.id,copy);
-      renderTaskRows();
+      if(copy.deleted_original_id)toast("success","已创建新草稿","原失败任务已从列表移除。");
+      void refreshImageJobs();
       if (copy.legacy_incomplete)
         toast("warn","历史任务参数不完整","此旧任务没有完整参数与参考图，仅复制了可恢复的信息。",7500);
-    } catch (error) {toast("error","编辑任务失败",String(error.message||error),7500);}
+      return true;
+    } catch (error) {toast("error","编辑任务失败",String(error.message||error),7500);return false;}
   }
 
   async function retryTask(job) {
     // A new running task; only a failed source is removed after server success.
     try {
       const created = await jobCommand({action:"retry",id:job.id});
-      if (created.deleted_original_id) {
-        taskRecords.delete(created.deleted_original_id);
-        taskRows.delete(created.deleted_original_id);
-      }
-      taskRecords.set(created.id,created);
-      renderTaskRows();
+      applyTaskReplacement(created);
       toast("success","新任务已提交",created.deleted_original_id ?
-        "原失败任务记录已删除。" : "原成功任务保持不变。",4200);
+        "原失败任务已从列表移除。" : "原成功任务保持不变。",4200);
       void refreshImageJobs();
     } catch (error) {toast("error","重试未提交",String(error.message||error),8500);}
   }
@@ -896,11 +988,11 @@
       return;
     }
     actions.append(taskAction("删除记录", async () => {
-      if (!confirm("仅删除这条任务记录，生成图片仍保留在画廊。继续吗？")) return;
+      if (!confirm("从任务列表隐藏这条记录？只要生成图片仍存在，画廊中的生图信息就会保留。")) return;
       try {
         await changeTaskRecords("delete", job.id);
         if (currentDraftId === job.id) { currentDraftId=null;store.set(activeDraftKey,""); }
-        toast("success", "任务记录已删除");
+        toast("success", "任务已从列表移除");
       } catch (error) {toast("error", "删除任务失败", String(error.message || error));}
     }));
   }
@@ -991,9 +1083,19 @@
         phase.textContent = message;
         phase.title = message;
       }
+      const refActions=row.querySelector(".img-job-reference-actions");
+      const refs=job.request?.strata_reference_assets||[];
+      const refKey=JSON.stringify(refs.map(ref=>[ref.id,ref.name]));
+      if(refActions.dataset.refs!==refKey){
+        refActions.dataset.refs=refKey;
+        refActions.replaceChildren();
+        if(refs.length)refActions.append(taskAction("参考图（"+refs.length+"）",()=>showReferenceImages(refs)));
+      }
+      refActions.hidden=!refs.length;
       updateTaskActions(row, job);
       const output = row.querySelector(".img-job-output");
-      const ids = (job.result?.image_ids || []).filter(validImageId);
+      const ids = (job.available_image_ids ?? job.result?.image_ids ?? []).filter(validImageId);
+      const missing = (job.missing_image_ids || []).length > 0;
       const imageId = ids[0];
       if (imageId && output.dataset.imageId !== imageId) {
         output.dataset.imageId = imageId;
@@ -1001,8 +1103,8 @@
         button.type = "button";
         button.setAttribute("aria-label", "查看当前任务生成图片");
         const thumbnail = document.createElement("img");
-        void window.MikuchinSecureImages.load(thumbnail,"v1/mikuchin/gallery/thumb/" + imageId)
-          .catch(() => {thumbnail.alt="缩略图加载失败";});
+        window.MikuchinSecureImages.observe(thumbnail,"v1/mikuchin/gallery/thumb/" + imageId,
+          ()=>inspectNsfw(imageId));
         thumbnail.className = "img-job-nsfw";
         thumbnail.alt = "生成图片缩略图";
         thumbnail.loading = "lazy";
@@ -1011,13 +1113,12 @@
         window.MikuchinSecureImages.clearWithin(output);
         output.replaceChildren(button);
         if (ids.length > 1) output.append(part("span", "img-job-output-count", "+"+(ids.length-1)));
-        inspectNsfw(imageId);
       } else if (!imageId && output.dataset.imageId) {
         delete output.dataset.imageId;
         window.MikuchinSecureImages.clearWithin(output);
-        output.textContent = "尚无图片";
+        output.textContent = missing ? "图片已删除" : "尚无图片";
       } else if (!imageId) {
-        output.textContent = job.state === "draft" ? "草稿" : activeJob(job) ? "生成中…" : "无产图";
+        output.textContent = missing ? "图片已删除" : job.state === "draft" ? "草稿" : activeJob(job) ? "生成中…" : "无产图";
       }
       if (imageId) {
         // Fail closed until metadata arrives; never expose an NSFW thumbnail
@@ -1046,10 +1147,13 @@
   async function refreshImageJobs() {
     if (jobListLoading) return;
     jobListLoading = true;
+    const request=new AbortController();jobListRequest=request;
+    const timer=setTimeout(()=>request.abort(),15000);
     try {
-      const res = await fetch("v1/mikuchin/image-jobs?kind=generate&limit=1000", {headers:headers(),cache:"no-store"});
+      const res = await fetch("v1/mikuchin/image-jobs?kind=generate&limit=1000", {headers:headers(),cache:"no-store",signal:request.signal});
       if (!res.ok) throw Error("HTTP " + res.status);
       const data = await res.json();
+      if(request.signal.aborted || jobListRequest!==request)return;
       const serverIds = new Set();
       for (const job of data.jobs || []) {
         if (job.kind !== "generate") continue;
@@ -1059,6 +1163,7 @@
       for (const id of taskRecords.keys()) {
         if (!id.startsWith("pending-") && !serverIds.has(id)) {
           taskRecords.delete(id);
+          window.MikuchinSecureImages.clearWithin(taskRows.get(id));
           taskRows.delete(id);
         }
       }
@@ -1071,9 +1176,9 @@
       tickTaskTimers();
       void tryRestoreDraft();
     } catch (_error) {
-      if (!taskRecords.size) get("img-job-list").textContent =
+      if (jobListRequest===request && !taskRecords.size) get("img-job-list").textContent =
         "无法读取任务列表；服务恢复后会自动重试";
-    } finally {jobListLoading = false;}
+    } finally {clearTimeout(timer);if(jobListRequest===request){jobListRequest=null;jobListLoading=false;}}
   }
   get("img-job-refresh").addEventListener("click", () => void refreshImageJobs());
   get("img-job-tabs").addEventListener("click", event=>{
@@ -1086,7 +1191,7 @@
     const ended = [...taskRecords.values()].filter(j => j.kind === "generate" &&
       ["success","failed"].includes(j.state));
     if (!ended.length) {toast("info", "没有已结束的任务记录");return;}
-    if (!confirm("清空所有已完成、失败和中断的生图任务记录？画廊和原始图片不会删除。")) return;
+    if (!confirm("隐藏所有已结束的生图任务？仍有图片的任务参数和参考图继续保留，画廊不受影响。")) return;
     const button = get("img-job-clear");
     button.disabled = true;
     try {
@@ -1096,7 +1201,7 @@
     finally {button.disabled = false;}
   });
   setInterval(() => {
-    if (location.hash === "#images") void refreshImageJobs();
+    if (!get("view-images").hidden) void refreshImageJobs();
   }, 1800);
   // Foreground display clock: never couple elapsed time to API status polling.
   setInterval(tickTaskTimers, 1000);
@@ -1146,6 +1251,19 @@
       refreshReferenceHint();
     }
   };
-  window.MikuchinImageStudio = {refresh, parseJSON};
+  window.MikuchinImageStudio = {refresh, parseJSON,showReferenceImages,
+    deactivate(){
+      const request=jobListRequest;jobListRequest=null;jobListLoading=false;request?.abort();
+      modelListRequest?.abort();modelListRequest=null;
+      if(logDialog.open)logDialog.close();
+      if(!get("img-job-viewer").hidden)closeTaskImage();
+    },
+    async editFromGallery(job){
+      initialDraftRestored=true;
+      if(!catalog.length)await refresh();
+      return await editTask(job);
+    },
+    retryFromGallery:retryTask
+  };
   if (location.hash === "#images") void refresh();
 })();
