@@ -38,7 +38,7 @@ CHAT_ID = re.compile(r"[a-f0-9]{32}\Z")
 REF_ID = re.compile(r"[a-f0-9]{64}\Z")
 SIZE = re.compile(r"\d{3,4}x\d{3,4}\Z")
 MAX_PENDING = 80
-FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_prompt",
+FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_prompt", "extra_prompt",
                    "size", "steps", "seed", "strata_upscale", "strata_image_profile",
                    "strata_reference_mode", "strata_reference_assets", "response_format",
                    "strata_lora_id", "strata_denoise_strength", "strata_auto_retry", "strata_retry_timeout"))
@@ -339,7 +339,7 @@ class ImageJobStore:
             raise ValueError("invalid image request fields")
         result = {key:val for key,val in request.items() if key in FIELDS and key != "strata_reference_assets"}
         for field,limit in (("prompt",16000),("positive_prompt",12000),
-                            ("natural_prompt",6000),("negative_prompt",3000)):
+                            ("natural_prompt",6000),("negative_prompt",3000),("extra_prompt",3000)):
             if not isinstance(result.get(field,""),str) or len(result.get(field,"")) > limit:
                 raise ValueError(field + " must be short text")
         profile = result.get("strata_image_profile","default")
@@ -889,7 +889,7 @@ class ImageJobStore:
                 for item in request.get("strata_reference_assets",[]):
                     raw,mime=self.reference_bytes(item["id"])
                     refs.append("data:"+mime+";base64,"+base64.b64encode(raw).decode("ascii"))
-                payload={key:val for key,val in request.items() if key not in ("strata_reference_assets","strata_auto_retry","strata_retry_timeout")}
+                payload={key:val for key,val in request.items() if key not in ("strata_reference_assets","strata_auto_retry","strata_retry_timeout","extra_prompt")}
                 payload["strata_reference_images"]=refs
                 def status(phase):
                     # Local GPU requests may wait for the shared GPU lease or

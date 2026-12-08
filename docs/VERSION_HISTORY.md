@@ -4,6 +4,7 @@
 
 | GitHub Release | 日期（UTC） | 主程序 | Windows Launcher | Android / versionCode | 内容 |
 |---|---|---|---|---|---|
+| `v0.6.0` | 2026-12-08 | **0.6.0** | **0.6.0** | **0.6.0 / 600** | Native reference library, four bundled Miku style portraits, themed category selection, and v0.5.9 cache/gallery improvements. |
 | `v0.5.9` (source tag; no Release) | 2026-12-07 | **0.5.9** | **0.5.9** | **0.5.9 / 509** | Gallery provenance, adaptive pagination, persistent image caches, reference viewer and failed-task replacement. |
 | `v0.5.8` | 2026-12-07 | **0.5.8** | **0.5.8** | **0.5.8 / 508** | PolyStrata poly.11, local model switching, unified image controls and SDXL prompt fields. |
 | `v0.5.7` | 2026-12-05 | **0.5.7** | **0.5.7** | **0.5.7 / 507** | Image task controls and gallery organization. See `docs/RELEASE_v0.5.7.md`. |

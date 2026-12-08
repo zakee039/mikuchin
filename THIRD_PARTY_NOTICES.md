@@ -21,3 +21,15 @@ be honored when redistributing binaries.
 
 Native runtime libraries, GPU drivers and model weights are **not** bundled with
 the Git repository. Obtain them under their own terms when deploying the app.
+
+## Reference gallery
+
+The optional reference gallery adapter uses the data from
+[anhao/ai-pose-gallery-zh](https://github.com/anhao/ai-pose-gallery-zh).
+Upstream reference images are downloaded or imported by the user and are not
+redistributed in Mikuchin's releases. Rights to those images remain with their
+respective owners.
+
+The four bundled images under `assets/miku-style/` are AI-generated
+character-inspired portrait references, not official character artwork.
+Hatsune Miku and related character rights remain with their respective owners.

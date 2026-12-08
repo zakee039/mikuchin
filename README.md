@@ -6,9 +6,9 @@
 
 **本地多模态 AI 伴侣与图像创作工作台**
 
-**主程序 v0.5.9** · [下载 / GitHub Releases](https://github.com/zakee039/mikuchin/releases/tag/v0.5.9)
+**主程序 v0.6.0** · [下载 / GitHub Releases](https://github.com/zakee039/mikuchin/releases/tag/v0.6.0)
 
-**独立版本：**主程序 `0.5.9` · Windows 启动器 `0.5.9` · Android 客户端 `0.5.9`（versionCode 509）。本次三个组件统一版本，实际资产发布状态以 GitHub Releases 为准。后续仍允许独立升级，所有版本号统一记录在 versions.json。
+**独立版本：**主程序 `0.6.0` · Windows 启动器 `0.6.0` · Android 客户端 `0.6.0`（versionCode 600）。本次三个组件统一版本，实际资产发布状态以 GitHub Releases 为准。后续仍允许独立升级，所有版本号统一记录在 versions.json。
 
 [产品官网](https://mikuchin.zakee.fun) · [个人主页](https://zakee.fun) · [Buy Me a Coffee](https://ifdian.net/a/zakee/plan)
 
@@ -53,6 +53,7 @@ Mikuchin 使用 **PolyStrata** 作为本地推理引擎，提供浏览器工作�
   - 跨模型共享的 **自然语言描述** + 按模型独立持久化的 **Positive / Negative Prompt** 草稿。
   - 点击 **「一键解析（Parse with AI）」** 可调用当前活跃的大语言模型（以无状态单轮模式）将自然语言构思转化为专业英文正反提示词。
 - **双轨参考图工作流**：支持 SDXL 原生 `img2img` 重绘、Qwen Official 原生参考图引导，或调用多模态视觉 LLM 将参考图解析为英文画面描述并追加至 Positive Prompt。
+- **Reference 素材库**：在生图页点击「挑选素材」，浏览姿势、服装、人像及内置 Miku style 四张人像；选择的素材可导入参考图与额外提示词。第三方素材库可在本机设置中下载或导入 ZIP，首次安装后支持增量更新，原始第三方素材不随发行包分发。
 - **精细参数控制与一键清空**：支持独立选择画面长宽（`384` / `512` / `768` / `1024`）、采样步数、随机种子（Seed）与高清放大（Upscale）；提供「一键清空」重置当前输入与参考图而不误删已生成的作品；与聊天请求智能共享 GPU 队列。
 - **OpenAI 兼容 API 生图（v0.2.9）**：在设置中集中管理服务、代理与 API Key，自动探测候选模型 ID；支持多参考图及按模型能力降级、生成阶段/耗时统计，并可手动启用本机 Real-ESRGAN 4× 超分。
 
@@ -99,7 +100,7 @@ Mikuchin 的模型推理、会话和生成图片保存在运行服务的主机�
   - **不使用 Android `VpnService`**：不占用系统 VPN 槽位，可在系统代理 VPN 运行时使用，但具体路由仍取决于设备与代理配置，无需 Root 权限，也无需安装官方 Tailscale 客户端。
 - **凭据与本地通信保护**：API Key 使用 **Android Keystore（`AES/GCM/NoPadding`）** 加密保存；应用内部以仅绑定 `127.0.0.1` 随机端口的 SOCKS5 和一次性会话 Token 校验的 HTTP 反向代理承载校验、SSE 流式聊天和图片上传。
 
-**升级提醒：** v0.5.9 的 APK 已使用项目发布证书签名。如果你之前安装的是 Android Debug 证书签名的 APK，通常需要先卸载旧版再安装；请提前备份需要保留的应用内设置。可用性取决于模型文件、驱动、设备和网络环境，不能把构建成功视为全部真机功能已验证。
+**升级提醒：** v0.6.0 的 APK 已使用项目发布证书签名。如果你之前安装的是 Android Debug 证书签名的 APK，通常需要先卸载旧版再安装；请提前备份需要保留的应用内设置。可用性取决于模型文件、驱动、设备和网络环境，不能把构建成功视为全部真机功能已验证。
 
 #### 7.3 苹果设备访问（iPhone / iPad / Mac）
 

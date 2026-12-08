@@ -21,7 +21,10 @@ import sqlite3
 import threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
+import base64
+import io
+import zipfile
 
 try:
     from .conversations import ConversationStore, MissingConversation, valid_id
@@ -36,6 +39,7 @@ try:
     from .request_monitor import RequestMonitor
     from .chat_turn_service import TurnCoordinator
     from .chat_turns import TurnForbidden
+    from .reference_library import ReferenceLibrary, MAX_ARCHIVE
 except ImportError:  # unittest discover -s backend/gateway imports app as a top-level module
     from conversations import ConversationStore, MissingConversation, valid_id
     from characters import CharacterStore, card_from_tavern
@@ -51,6 +55,7 @@ except ImportError:  # unittest discover -s backend/gateway imports app as a top
     from request_monitor import RequestMonitor
     from chat_turn_service import TurnCoordinator
     from chat_turns import TurnForbidden
+    from reference_library import ReferenceLibrary, MAX_ARCHIVE
 
 LOG = logging.getLogger("mikuchin.gateway")
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -75,6 +80,7 @@ MODEL_CONFIGS = "/v1/mikuchin/model-configs"
 IMAGE_MODELS = "/v1/mikuchin/image-models"
 LOCAL_IMAGE_MODELS = "/v1/mikuchin/local-image-models"
 IMAGE_REFERENCE = "/v1/mikuchin/image-job-reference/"
+REFERENCE_LIBRARY = "/v1/mikuchin/reference-library"
 GALLERY = "/v1/mikuchin/gallery"
 GALLERY_THUMB = GALLERY + "/thumb/"
 GALLERY_ITEM = GALLERY + "/item"
@@ -112,6 +118,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.conversations = conversations
         self.characters = characters
         self.image_jobs = image_jobs
+        self.reference_library = ReferenceLibrary(image_jobs.root.parent / "reference") if image_jobs else None
         self.request_monitor = RequestMonitor()
         self.admission_lock = threading.Lock()
         self.admission_draining = False
@@ -271,6 +278,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         match = CHAT_TURN_PATH.fullmatch(path)
+        if path == REFERENCE_LIBRARY or path.startswith(REFERENCE_LIBRARY + "/"):
+            self._handle_reference_library_get(path)
+            return
         if match and match.group(2) is None:
             self._handle_chat_turn_get(match.group(1))
             return
@@ -467,6 +477,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._error(400, "Invalid request target")
             return
         path = urlsplit(self.path).path
+        if path in (REFERENCE_LIBRARY + "/install", REFERENCE_LIBRARY + "/import",
+                    REFERENCE_LIBRARY + "/select"):
+            self._handle_reference_library_post(path)
+            return
         private = (path == SESSIONS or path.startswith(SESSIONS + "/")
                    or path in (SAMPLING_DEFAULT, UI_LANGUAGE) or path == CHARACTERS
                    or path in (IMAGE_JOBS,IMAGE_SERVICES,CHAT_SERVICES,MODEL_CONFIGS,LOCAL_IMAGE_MODELS,GALLERY,CHAT_TURNS,
@@ -547,6 +561,108 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return
         body = json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._proxy("POST", body)
+
+    def _handle_reference_library_get(self, path):
+        lib = self.server.reference_library
+        if lib is None:
+            self._error(503, "Reference library unavailable", "unavailable")
+            return
+        try:
+            if path == REFERENCE_LIBRARY:
+                self._json(200, lib.status())
+            elif path == REFERENCE_LIBRARY + "/search":
+                params = parse_qs(urlsplit(self.path).query)
+                kind = params.get("type", ["pose"])[0]
+                q = params.get("q", [""])[0][:200]
+                category = params.get("category", [""])[0][:100]
+                page = int(params.get("page", ["1"])[0])
+                if kind not in ("pose", "costume", "portrait") or not 1 <= page <= 1000:
+                    raise ValueError("Invalid search parameters")
+                self._json(200, lib.search(kind, q, category, page))
+            else:
+                match = re.fullmatch(REFERENCE_LIBRARY + r"/(thumb|image)/([a-f0-9]{32})", path)
+                if not match:
+                    self._error(404, "Unknown reference endpoint", "not_found")
+                    return
+                data, mime = lib.image(match[2], match[1] == "thumb")
+                self._binary(mime, data)
+        except (OSError, ValueError, KeyError):
+            self._error(400, "Reference material unavailable or invalid", "invalid_reference")
+
+    def _handle_reference_library_post(self, path):
+        lib = self.server.reference_library
+        if lib is None:
+            self._error(503, "Reference library unavailable", "unavailable")
+            return
+        admin = path != REFERENCE_LIBRARY + "/select"
+        if admin and not self._local_model_admin():
+            self.close_connection = True
+            return
+        if self.headers.get("Transfer-Encoding"):
+            self._error(411, "Content-Length required")
+            self.close_connection = True
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if path.endswith("/install"):
+                if not 0 <= size <= 2048:
+                    raise ValueError("Invalid download options")
+                options = json.loads(self.rfile.read(size)) if size else {}
+                if not isinstance(options, dict) or set(options) - {"proxy_url"}:
+                    raise ValueError("Invalid download options")
+                # Keep the mutation lease after the short HTTP request ends.
+                # A browser refresh/disconnect must not stop installation,
+                # nor may the supervisor reload while it is committing.
+                server = self.server
+                def release_install():
+                    with server.admission_lock:
+                        server.active_posts -= 1
+                with server.admission_lock:
+                    server.active_posts += 1
+                try:
+                    lib.start_install(release_install, proxy_url=options.get("proxy_url", ""))
+                except BaseException:
+                    release_install()
+                    raise
+                self._json(202, {"accepted": True, **lib.status()})
+            elif path.endswith("/import"):
+                if not 0 < size <= MAX_ARCHIVE:
+                    raise ValueError("Invalid ZIP size")
+                self._json(200, lib.install(self.rfile, size))
+            else:
+                if not 0 < size <= 8192:
+                    raise ValueError("Invalid selection")
+                payload = json.loads(self.rfile.read(size))
+                ids = payload.get("ids") if isinstance(payload, dict) else None
+                if (not isinstance(ids, list) or not 1 <= len(ids) <= 8
+                        or any(not isinstance(x, str) or not re.fullmatch(r"[a-f0-9]{32}", x) for x in ids)):
+                    raise ValueError("Invalid selection")
+                from PIL import Image, ImageOps
+                assets = []
+                with lib.lock:
+                    for ident in ids:
+                        entry = lib.entry(ident)
+                        raw, mime = lib.image(ident)
+                        with Image.open(io.BytesIO(raw)) as image:
+                            if image.width * image.height > 16_000_000:
+                                raise ValueError("Image too large")
+                            image = ImageOps.exif_transpose(image)
+                            image.thumbnail((2048, 2048))
+                            out = io.BytesIO()
+                            image.convert("RGB").save(out, "JPEG", quality=92)
+                        encoded = "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode("ascii")
+                        asset = self.server.image_jobs._store_ref(encoded)
+                        assets.append({"id": asset, "name": entry["name"],
+                                       "type": entry["type"], "prompt": entry["prompt"]})
+                self._json(200, {"assets": assets})
+        except (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+            self.close_connection = True
+            LOG.warning("Reference library operation failed: %s", type(exc).__name__)
+            detail = lib.status().get("progress", {}).get("error") if admin else None
+            if str(exc) == "Reference installation already running":
+                self._error(409, "素材库正在安装，请查看进度", "reference_busy")
+            else:
+                self._error(400, detail or "Reference operation failed; previous library preserved", "invalid_reference")
 
     def do_DELETE(self):
         if not self._authorized():

@@ -4,7 +4,7 @@
 (() => {
   const get = (id) => document.getElementById(id);
   const imageSizes = window.MikuchinImageSizes;
-  const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed", "auto_retry"];
+  const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed", "auto_retry", "extra_prompt"];
   const ids = Object.fromEntries(fields.map(k => [k, `img-${k.replaceAll("_", "-")}`]));
   const standardPicker = get("img-standard-size");
   for (const item of imageSizes.standard)
@@ -61,6 +61,7 @@
     const busy = working || importingReferences;
     get("img-go").disabled = busy || !catalog.find(item => item.id === current)?.available;
     get("img-ref-file").disabled = busy;
+    get("img-pick-reference").disabled = busy;
   }
   const defaultSteps = (m) => Number(m?.steps || (m?.family === "sdxl" ? 28 : 8));
   function refreshLoras() {
@@ -109,6 +110,7 @@
       custom_height: inherited.custom_height || "",
       upscale: selected?.family === "api" ? "off" : inherited.upscale || "auto",
       steps: String(defaultSteps(selected)), seed: inherited.seed || "", auto_retry: inherited.auto_retry || "0",
+      extra_prompt: inherited.extra_prompt || "",
     };
     const pack = imageSizes.pack(selected);
     const dims = pack === "square" ? ["1024"] : imageSizes.local.map(String);
@@ -370,6 +372,7 @@
     for (const key of Object.keys(drafts)) delete drafts[key];
     store.set(draftKey, {});
     get("img-natural").value = "";
+    get("img-extra-prompt").value = "";
     store.set("image-natural", "");
     get("img-ref-clear").click();
     chosenLora = "none";
@@ -504,7 +507,8 @@
     const positive = usesPromptPair(selected) ? get("img-positive").value : "";
     const natural = get("img-natural").value;
     const request = {
-      prompt: positive.trim() || natural.trim(),
+      prompt: [positive.trim() || natural.trim(), get("img-extra-prompt").value.trim()].filter(Boolean).join("\n\n"),
+      extra_prompt: get("img-extra-prompt").value,
       positive_prompt: positive,
       natural_prompt: natural,
       negative_prompt: usesPromptPair(selected) ? get("img-negative").value : "",
@@ -634,6 +638,7 @@
       const match = /^(\d+)x(\d+)$/.exec(req.size || "");
       drafts[current] = {
         positive:req.positive_prompt ?? req.prompt ?? "", negative:req.negative_prompt || "",
+        extra_prompt:req.extra_prompt || "",
         width:match?.[1] || "768", height:match?.[2] || "768",
         standard_size:imageSizes.isStandard(req.size) ? req.size : "1024x1024",
         custom_width:match?.[1] || "1024", custom_height:match?.[2] || "1024",
@@ -643,7 +648,7 @@
       };
       chosenLora=req.strata_lora_id || "none";
       loadDraft(current);
-      get("img-natural").value=usesPromptPair(target) ? (req.natural_prompt || "") : (req.prompt || req.natural_prompt || req.positive_prompt || "");
+      get("img-natural").value=usesPromptPair(target) ? (req.natural_prompt || "") : (req.extra_prompt!==undefined ? (req.natural_prompt ?? "") : (req.natural_prompt || req.prompt || req.positive_prompt || ""));
       store.set("image-natural",get("img-natural").value);
       resetReferenceObjects();
       references=loaded;
@@ -733,6 +738,7 @@
     get("img-job-viewer-close").focus({preventScroll:true});
   }
   function referencePath(asset){
+    if(/^[a-f0-9]{32}$/.test(asset?.libraryId||""))return "v1/mikuchin/reference-library/image/"+asset.libraryId;
     return /^[a-f0-9]{64}$/.test(asset?.id||"")?"v1/mikuchin/image-job-reference/"+asset.id:null;
   }
   function showReferenceImages(assets,index=0){
@@ -1213,9 +1219,13 @@
       toast("warn", "生图模型未就绪", "请选择一个可用的生图服务后再提交。");
       return;
     }
-    const prompt = get("img-positive").value.trim() || get("img-natural").value.trim();
+    const prompt = formRequest().prompt;
     if (!prompt) {
       toast("warn", "没有生图描述", "请先填写 Positive Prompt 或自然语言描述。");
+      return;
+    }
+    if(get("img-extra-prompt").value.trim() && references.length>activeReferences().length){
+      toast("warn","参考图数量超出当前模型限制","请移除多余的参考图或切换模型，并确认额外提示词。");
       return;
     }
     const steps = Number(get("img-steps").value);
@@ -1252,6 +1262,41 @@
     }
   };
   window.MikuchinImageStudio = {refresh, parseJSON,showReferenceImages,
+    referenceSlots(){
+      const mode=referenceMode();
+      return Math.max(0,(mode==="multi"?8:["single","img2img","qwen_edit"].includes(mode)?1:0)-references.length);
+    },
+    async selectLibraryReferences(ids){
+      if(working || importingReferences || !ids.length || ids.length>this.referenceSlots())
+        throw Error("当前模型的参考图数量不足，请调整模型或移除已有参考图。");
+      importingReferences=true;
+      updateSubmitControls();
+      const selectedModel=current;
+      const selectedRevision=formRevision;
+      let loaded=[];
+      try {
+        const response=await fetch("v1/mikuchin/reference-library/select",{method:"POST",headers:headers(true),body:JSON.stringify({ids})});
+        const data=await response.json();
+        if(!response.ok || data.assets?.length!==ids.length)throw Error(data.error?.message || "素材导入失败");
+        const results=await Promise.allSettled(data.assets.map(referenceFromAsset));
+        loaded=results.filter(x=>x.status==="fulfilled").map(x=>x.value);
+        if(loaded.length!==ids.length || current!==selectedModel || formRevision!==selectedRevision || ids.length>this.referenceSlots())throw Error("草稿已改变或参考图读取失败，请重新选择。");
+        const text=data.assets.map(x=>({pose:"姿势参考",costume:"服装参考",portrait:"人像参考"}[x.type]||"素材参考")+"："+x.prompt).join("\n");
+        const extra=get("img-extra-prompt");
+        const combined=[extra.value.trim(),text].filter(Boolean).join("\n");
+        if(combined.length>3000)throw Error("额外提示词超出长度限制，请先缩短。");
+        references.push(...loaded);
+        loaded=[];
+        reference=references[0]||null;
+        extra.value=combined;
+        refreshReferenceHint();
+        saveDraft();
+      } finally {
+        for(const item of loaded)URL.revokeObjectURL(item.objectUrl);
+        importingReferences=false;
+        updateSubmitControls();
+      }
+    },
     deactivate(){
       const request=jobListRequest;jobListRequest=null;jobListLoading=false;request?.abort();
       modelListRequest?.abort();modelListRequest=null;

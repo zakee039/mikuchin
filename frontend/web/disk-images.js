@@ -61,7 +61,7 @@
   function notify(){for(const fn of listeners)fn();}
   function valid(blob){return blob instanceof Blob&&/^image\/(png|jpeg|webp)$/.test(blob.type)&&blob.size<=40*MIB;}
   function kindFor(path){return path.includes("/thumb/")?"thumb":"full";}
-  function eligible(path){return /^v1\/(?:images\/files\/[a-f0-9]{32}\.png|mikuchin\/gallery\/thumb\/[a-f0-9]{32})$/.test(path);}
+  function eligible(path){return /^v1\/(?:images\/files\/[a-f0-9]{32}\.png|mikuchin\/gallery\/thumb\/[a-f0-9]{32}|mikuchin\/reference-library\/(?:thumb|image)\/[a-f0-9]{32})$/.test(path);}
   // FIPS 180-4 SHA-256, used only for local cache identity when Web Crypto
   // is unavailable on ordinary HTTP. This does not encrypt HTTP or image data.
   function sha256Fallback(input){

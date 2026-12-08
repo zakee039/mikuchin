@@ -88,7 +88,7 @@ function showTab(name) {
   if (tab === "chat" && !matchMedia("(max-width: 760px)").matches) $("input").focus();
   if (tab === "monitor") loadMcp();
   if (tab === "settings") {loadConfig(); window.polyCharactersLoad?.(); void window.MikuchinImageApi?.refresh();
-    void window.MikuchinLocalModels?.refresh();}
+    void window.MikuchinLocalModels?.refresh();void window.MikuchinReferenceLibrary?.refresh();}
   if (tab === "images") void window.MikuchinImageStudio?.refresh();
   if (tab === "gallery") void window.MikuchinGallery?.refresh();
   if (tab === "settings") void window.MikuchinChatApi?.refresh();

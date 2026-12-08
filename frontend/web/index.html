@@ -7,7 +7,7 @@
 <link rel="icon" href="web/mikuchin-logo.svg?v=1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
-<link rel="stylesheet" href="web/app.css?v=20261207-disk-cache">
+<link rel="stylesheet" href="web/app.css?v=20261208-miku-style">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
 <link rel="stylesheet" href="web/image-api.css?v=20261207-reference-viewer">
 <link rel="stylesheet" href="web/gallery.css?v=20261207-gallery-fit">
@@ -240,7 +240,7 @@
   <section class="view view--images" id="view-images" role="tabpanel" aria-labelledby="tab-btn-images" hidden>
     <div class="about">
       <form class="st-card img-form" id="img-form">
-        <span class="card-title" id="img-title">生成图像</span>
+        <div class="reference-heading"><span class="card-title" id="img-title">生成图像</span><button type="button" class="st-btn st-btn--secondary" id="img-pick-reference">挑选素材</button></div>
         <div class="img-nl-heading"><label for="img-natural">自然语言</label>
           <div class="img-nl-actions">
             <button type="button" class="st-btn st-btn--secondary" id="img-clear">一键清空</button>
@@ -282,14 +282,14 @@
             <input class="st-input" id="img-custom-height" type="number" min="256" max="4096" step="16" value="1024"></label>
           <div class="st-field img-retry-field"><span class="img-retry-heading"><label for="img-auto-retry">自动重试</label><label class="img-retry-timeout" title="超时后原请求可能已生成或计费，勾选后允许再次提交"><input type="checkbox" id="img-retry-timeout">超时也重试</label></span>
             <select class="st-input" id="img-auto-retry"><option value="0" selected>关</option><option value="3">3次</option><option value="5">5次</option><option value="10">10次</option><option value="20">20次</option></select></div>
+        </div>
+        <div class="img-row img-row--secondary">
           <label class="st-field img-upscale-local-field">超分
             <select class="st-input" id="img-upscale">
               <option value="auto" selected>自动（动漫 4 倍超分）</option>
               <option value="off">关闭</option><option value="4x">4 倍</option></select></label>
           <label class="st-field img-upscale-api-field" hidden>本地超分
             <span class="img-api-upscale-control"><input type="checkbox" id="img-api-upscale">启用 4 倍超分</span></label>
-        </div>
-        <div class="img-row img-row--secondary">
           <label class="st-field img-seed-field">种子
             <input class="st-input" id="img-seed" type="number" min="0" step="1" placeholder="随机"></label>
           <label class="st-field img-steps-field">步数
@@ -305,6 +305,8 @@
           <div class="img-ref-actions"><span class="muted small" id="img-ref-hint">上传参考图后，将根据当前模型选择使用方式。</span>
             <button type="button" class="st-btn st-btn--secondary" id="img-ref-convert" hidden>立即转换</button></div>
         </div>
+        <label class="st-field" for="img-extra-prompt">额外提示词
+          <textarea class="st-input img-prompt" id="img-extra-prompt" rows="2" maxlength="3000" placeholder="素材描述或额外生成要求…"></textarea></label>
         <div class="img-actions"><div class="img-task-details" role="status" aria-live="polite">
           <div class="img-task-line"><span class="composer-hint" id="img-hint">等待生成</span>
             <span id="img-elapsed" class="img-elapsed" hidden>00:00</span></div>
@@ -613,6 +615,16 @@
           <button class="st-toggle" id="dark-toggle" role="switch" aria-checked="false" aria-label="Dark theme"></button></div>
         <p class="muted small">Chats, settings and the key are kept in this browser only.</p>
       </div>
+      <div class="st-card" id="reference-library-settings">
+        <div class="mk-image-services-head"><span class="card-title">Reference 素材库</span><a href="https://github.com/anhao/ai-pose-gallery-zh" target="_blank" rel="noopener noreferrer">GitHub</a></div>
+        <p class="muted small" id="reference-library-status" role="status">正在读取素材库状态…</p>
+        <div class="reference-heading"><button type="button" class="st-btn st-btn--secondary" id="reference-library-install">一键下载</button><button type="button" class="st-btn st-btn--secondary" id="reference-library-import">导入 ZIP</button><input type="file" id="reference-library-file" accept=".zip,application/zip" hidden></div>
+        <div id="reference-library-proxy-settings" hidden>
+          <label class="disk-cache-switch"><input type="checkbox" id="reference-library-proxy">通过代理下载</label>
+          <label class="st-field" id="reference-library-proxy-address" hidden>代理地址<input class="st-input" id="reference-library-proxy-url" placeholder="socks5h://127.0.0.1:7897" spellcheck="false" autocomplete="off"></label>
+        </div>
+        <p class="muted small">仅 localhost 可安装或更新。素材版权归原作者；仅导入仓库内可用图片，在线素材不镜像。</p>
+      </div>
       <div class="st-card" id="image-disk-cache-settings">
         <div class="mk-image-services-head"><span class="card-title">图片缓存</span><button type="button" class="st-btn st-btn--secondary" id="disk-cache-clear">清理缓存</button></div>
         <label class="disk-cache-switch"><input type="checkbox" id="disk-cache-enabled" checked>启用磁盘缓存</label>
@@ -836,16 +848,16 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.5.9-v0.2.20-poly.11"></script>
+<script src="web/versions.js?v=0.6.0-v0.2.20-poly.11"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
 <script src="web/native-tool-client.js?v=20261126-error-category"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
 <script src="web/native-turn-stream.js?v=20261121-native-stream-fix"></script>
-<script src="web/app.js?v=20261207-disk-cache"></script>
+<script src="web/app.js?v=20261208-reference"></script>
 <script src="web/chat-api-settings.js?v=20261207-chat-model-theme"></script>
 <script src="web/image-resolution.js?v=20261119-square-1536"></script>
-<script src="web/disk-images.js?v=20261207-http-disk-cache"></script>
-<script src="web/auth-images.js?v=20261207-disk-cache"></script>
+<script src="web/disk-images.js?v=20261208-reference"></script>
+<script src="web/auth-images.js?v=20261208-reference"></script>
 <script src="web/disk-cache-settings.js?v=20261207-disk-cache"></script>
 <script src="web/chat-image-viewer.js?v=20261121-readonly"></script>
 <script src="web/reference-normalize.js?v=20261121-reference-normalize"></script>
@@ -853,7 +865,8 @@
   <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
-<script src="web/image-studio.js?v=20261207-failed-replace"></script>
+<script src="web/image-studio.js?v=20261208-reference"></script>
+<script src="web/reference-library.js?v=20261208-miku-style"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
 <script src="web/i18n-data.js?v=20261126-chat-discovery"></script>
@@ -862,6 +875,6 @@
 <script src="web/dropdown.js?v=20261207-v058-controls"></script>
 <script src="web/image-api-settings.js?v=20261126-chunked"></script>
 <script src="web/local-model-settings.js?v=20261121-sdxl-adapter"></script>
-<script src="web/gallery.js?v=20261207-reference-viewer"></script>
+<script src="web/gallery.js?v=20261208-reference"></script>
 </body>
 </html>

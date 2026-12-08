@@ -175,6 +175,7 @@
     field("耗时",job.elapsed_s==null?null:job.elapsed_s+" 秒");
     field("生成时间",job.created?new Date(job.created*1000).toLocaleString():null);
     field("自然语言",req.natural_prompt,true);
+    field("额外提示词",req.extra_prompt,true);
     field("实际 Prompt",req.prompt,true);
     if(req.positive_prompt!==req.prompt)field("Positive Prompt",req.positive_prompt,true);
     field("Negative Prompt",req.negative_prompt,true);
