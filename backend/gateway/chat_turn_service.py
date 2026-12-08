@@ -15,14 +15,14 @@ import threading
 import time
 from PIL import Image
 try:
-    from .chat_tool_dispatch import TOOL_SCHEMAS, InvalidToolCall, parse_decision, resolve_image_request
+    from .chat_tool_dispatch import TOOL_SCHEMAS, InvalidToolCall, parse_decision, resolve_image_request, character_reference_context, character_reference_tools, character_reference_asset
     from .chat_turns import ChatTurnStore, TurnForbidden
     from . import gallery, chat_providers
     from .gpu_gate import gpu_turn, GPUUnavailable
     from .chat_streaming import ToolStreamAssembler, StreamIncomplete
     from .image_tool_feedback import classify_error, FAILURE_INSTRUCTION
 except ImportError:
-    from chat_tool_dispatch import TOOL_SCHEMAS, InvalidToolCall, parse_decision, resolve_image_request
+    from chat_tool_dispatch import TOOL_SCHEMAS, InvalidToolCall, parse_decision, resolve_image_request, character_reference_context, character_reference_tools, character_reference_asset
     from chat_turns import ChatTurnStore, TurnForbidden
     import gallery
     import chat_providers
@@ -205,10 +205,29 @@ class TurnCoordinator:
                 payload.pop("tools",None);payload.pop("tool_choice",None);payload.pop("parallel_tool_calls",None)
             # Reject unsupported attachments before persisting or calling any provider.
             chat_providers._wire_payload(entry,payload)
+        reference_context=character_reference_context(self.server.characters,self.server.image_jobs,session)
+        if reference_context and payload.get("tools"):
+            payload["_character_reference"]=reference_context
+            payload["tools"]=character_reference_tools(reference_context,payload["tools"])
+            guidance=("The currently assigned character has a usable appearance reference image. "
+                      "When generating a picture of your character (including a selfie or group portrait with the character), set use_character_reference=true. "
+                      "For unrelated subjects or when the user asks not to use that appearance, omit the option or set false. "
+                      "Respect the user's explicit instructions. Never invent image paths. "
+                      + ("For edit_image, retain the previous image and use the character reference only when relevant."
+                         if reference_context["mode"]=="multi" else
+                         "For edit_image, the single reference slot is reserved for the previous image; do not request a character reference."))
+            # Keep a single leading system message for local chat templates.
+            messages=list(payload["messages"])
+            if messages[0].get("role")=="system" and isinstance(messages[0].get("content"),str):
+                messages[0]={**messages[0],"content":messages[0]["content"]+"\n\n"+guidance}
+            else:
+                messages.insert(0,{"role":"system","content":guidance})
+            payload["messages"]=messages
         return session,turn,payload
 
     def submit(self, request, *, on_delta=None):
         session,turn,payload=self._validate(request)
+        reference_context=payload.pop("_character_reference",None)
         if not self.store.create(session,turn,payload):
             return self.store.public(session,turn,self.server.image_jobs)
         try:
@@ -230,13 +249,18 @@ class TurnCoordinator:
                 self.store.decision_text(session,turn,decision["text"],reasoning)
                 return self.store.public(session,turn,self.server.image_jobs)
             req,profile=resolve_image_request(self.server.characters,self.server.image_jobs,decision)
+            character_ref=character_reference_asset(self.server.characters,self.server.image_jobs,session,decision,reference_context)
+            if character_ref and req["strata_image_profile"]!=reference_context["profile"]:
+                raise InvalidToolCall("生图模型已变更，未提交角色参考图任务")
+            if character_ref:
+                req["strata_reference_assets"]=[character_ref]
             if decision["name"]=="edit_image":
                 # Only the user's latest turn may provide additional reference
                 # images. The model is NEVER allowed to choose filesystem paths.
                 latest=next((m for m in reversed(payload["messages"])
                              if m.get("role")=="user"),{})
                 content=latest.get("content")
-                assets=[]
+                assets=[character_ref] if character_ref else []
                 if isinstance(content,list):
                     for item in content:
                         if not isinstance(item,dict) or item.get("type")!="image_url":
@@ -255,7 +279,9 @@ class TurnCoordinator:
                     req["strata_reference_assets"]=assets
             # Edit may only use this session's latest successful image. The
             # ImageJobStore revalidates and resolves reference SERVER-side.
-            token=self.store.decision_tool(session,turn,decision,req,profile,reasoning)
+            preamble=message.get("content") or ""
+            if not isinstance(preamble,str):preamble=""
+            token=self.store.decision_tool(session,turn,decision,req,profile,reasoning,preamble=preamble)
             if profile.get("require_approval",False):
                 result=self.store.public(session,turn,self.server.image_jobs)
                 result["approval_token"]=token  # one-time; never stored in plaintext

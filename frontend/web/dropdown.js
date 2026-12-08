@@ -1,7 +1,7 @@
 /* Native <select> remains the canonical form value; the menu is a custom, keyboard-accessible overlay. */
 "use strict";
 (() => {
-  const targets='#card-list,#global-default-role,#model-select,#chat-model-select,#img-model,#img-lora,#img-height,#img-width,#img-upscale,#img-auto-retry,#img-standard-size,.source-kind';
+  const targets='#card-list,#global-default-role,#model-select,#chat-model-select,#img-model,#img-lora,#img-height,#img-width,#img-upscale,#img-auto-retry,#img-standard-size,#video-model,#video-mode,#video-size,.source-kind';
   const widgets=new WeakMap();
   let opened=null;
   const close=()=>{if(opened){opened.menu.remove();opened.button.setAttribute('aria-expanded','false');opened=null;}};

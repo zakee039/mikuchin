@@ -601,7 +601,7 @@ fn describe_model_config(file: String, path: &Path, value: &Value) -> NativeMode
         vram_reserve_mib: arg_value("--vram-reserve-mib").and_then(|v| v.parse().ok()),
         idle_unload_s: value["idle_unload_s"].as_u64(),
         conversation_cache_mib: arg_value("--conversation-cache-mib"),
-        engine: "PolyStrata v0.2.20-poly.11".into(),
+        engine: "PolyStrata v0.2.20-poly.12".into(),
         path: path.to_string_lossy().to_string(),
     }
 }

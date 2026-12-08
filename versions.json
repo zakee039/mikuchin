@@ -1,21 +1,21 @@
 {
   "schema": 1,
-  "release": "v0.6.0",
-  "previous_release": "v0.5.9",
+  "release": "v0.7.0",
+  "previous_release": "v0.6.0",
   "components": {
     "main": {
-      "version": "0.6.0",
-      "previous_version": "0.5.9"
+      "version": "0.7.0",
+      "previous_version": "0.6.0"
     },
     "launcher": {
-      "version": "0.6.0",
-      "previous_version": "0.5.9"
+      "version": "0.7.0",
+      "previous_version": "0.6.0"
     },
     "android": {
-      "version": "0.6.0",
-      "versionCode": 600,
-      "previous_version": "0.5.9",
-      "previous_versionCode": 509
+      "version": "0.7.0",
+      "versionCode": 700,
+      "previous_version": "0.6.0",
+      "previous_versionCode": 600
     }
   }
 }

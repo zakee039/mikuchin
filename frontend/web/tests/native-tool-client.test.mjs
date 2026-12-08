@@ -106,3 +106,35 @@ test("native image error details preserve raw diagnostics",()=>{
    assert.equal(client.errorLabel("image API HTTP 503: unavailable"),"服务暂不可用");
    assert.equal(client.errorText(raw),raw);
  });
+
+test("streamed prose survives image lifecycle without duplicate appending",()=>{
+ const m=msg(), pre="Original streamed prose.";
+ m.text=pre;
+ client.apply(m,basic("queued",{background:true,preamble:pre}));
+ assert.equal(m.text,pre);
+ for(let n=0;n<3;n++)client.apply(m,basic("running",{background:true,preamble:pre,start_text:"Started."}));
+ assert.equal(m.text,pre+"\n\nStarted.");
+ assert.equal(m.tools[0].at,pre.length);
+ client.apply(m,basic("vision_done",{background:true,preamble:pre,start_text:"Started.",text:"Result",job:{result:{image_file:image}}}));
+ assert.equal(m.text,pre+"\n\nStarted.");
+ assert.equal(m.native_completion_text,"Result");
+ assert.equal(m.native_completion_ready,true);
+});
+test("reconnected local and cancelled tool turns retain persisted preamble",()=>{
+ const pre="Original prose";
+ const m=msg();
+ client.apply(m,basic("awaiting_approval",{preamble:pre}));
+ assert.equal(m.text,pre);
+ client.apply(m,basic("cancelled",{preamble:pre,text:"Cancelled"}));
+ assert.equal(m.text,pre+"\n\nCancelled");
+ const n=msg();
+ client.apply(n,basic("vision_done",{preamble:pre,text:"Done",job:{result:{image_file:image}}}));
+ assert.equal(n.text,pre+"\n\nDone");
+ assert.equal(n.tools[0].at,pre.length);
+});
+test("older server responses preserve locally streamed prose",()=>{
+ const m=msg();m.text="Already streamed";
+ client.apply(m,basic("running"));
+ client.apply(m,basic("running"));
+ assert.equal(m.text,"Already streamed");
+});

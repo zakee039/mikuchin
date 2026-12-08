@@ -3,7 +3,7 @@
 param()
 $ErrorActionPreference = 'Stop'
 $runtime = Join-Path (Split-Path $PSScriptRoot -Parent) 'runtime'
-$engine = Join-Path $runtime 'polystrata-v0.2.20-poly.11/prebuilt'
+$engine = Join-Path $runtime 'polystrata-v0.2.20-poly.12/prebuilt'
 if (-not (Test-Path -LiteralPath (Join-Path $engine 'strata-poly.exe') -PathType Leaf)) {
     throw 'Install the pinned Windows SM86 engine before staging its CUDA libraries.'
 }

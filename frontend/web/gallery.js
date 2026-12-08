@@ -11,9 +11,69 @@
   let items = [], total = 0, loading = false, multi = false;
   let category="all", tags=[], pendingReset=false, listRequest=null;
   let tagDialog=null;
+  let videoItems=[],videoRevision=0;
+  const videoApi="v1/mikuchin/video-jobs";
+  function videoMode(){
+    const on=category==="video";
+    $g("gallery-grid").hidden=on;
+    $g("gallery-video-grid").hidden=!on;
+    $g("gallery-show-nsfw").closest("label").hidden=on;
+    $g("gallery-select-mode").hidden=on;
+    $g("gallery-new-tag").hidden=on;
+    if(on){multi=false;selected.clear();$g("gallery-selection-bar").hidden=true;}
+    return on;
+  }
+  function renderVideos(){
+    const host=$g("gallery-video-grid");
+    secure.clearWithin(host);host.replaceChildren();
+    total=videoItems.length;
+    page=Math.min(page,Math.max(1,Math.ceil(total/pageSize)));
+    $g("gallery-empty").textContent="暂无视频记录";$g("gallery-empty").hidden=!!total;
+    $g("gallery-count").textContent=total+" 个视频";
+    for(const item of videoItems.slice((page-1)*pageSize,page*pageSize)){
+      const card=make("article","video-gallery-card"),open=make("button","gallery-card");
+      open.type="button";open.setAttribute("aria-label","播放视频");
+      const frame=make("div","gallery-card-media");
+      if(item.has_reference||item.has_last_frame){
+        const img=make("img");img.alt="参考帧";
+        frame.append(img);secure.observe(img,videoApi+"/"+(item.has_reference?"reference":"last-frame")+"/"+item.id);
+      }
+      frame.append(make("span","video-gallery-play","▶"));
+      const meta=make("div","gallery-card-meta");
+      meta.append(make("strong","",item.model||"视频"),make("span","",item.seconds+" 秒 · "+item.size));
+      open.append(frame,meta);open.onclick=()=>void window.MikuchinVideoStudio?.openMedia(item);
+      const actions=make("div","video-task-actions"),del=make("button","st-btn st-btn--secondary","删除");del.type="button";
+      del.onclick=async()=>{
+        if(!confirm("删除此视频及对应任务记录？"))return;
+        try{
+          const r=await fetch(videoApi,{method:"POST",headers:headers(true),body:JSON.stringify({action:"delete",id:item.id})});
+          if(!r.ok)throw Error((await r.json()).error?.message||"HTTP "+r.status);
+          await loadVideos();
+        }catch(e){toast("error","视频删除失败",e.message);}
+      };
+      actions.append(del);card.append(open,actions);host.append(card);
+    }
+    renderPages();updateTagArrows();
+  }
+  async function loadVideos(){
+    const rev=++videoRevision;
+    try{
+      const r=await fetch(videoApi+"?completed=1",{headers:headers(),cache:"no-store"});
+      if(!r.ok)throw Error("HTTP "+r.status);
+      const data=await r.json();
+      if(rev!==videoRevision||category!=="video")return;
+      videoItems=data.jobs||[];
+      if($g("gallery-order").value==="oldest")videoItems.reverse();
+      pageSize=calculatePageSize();renderVideos();
+    }catch(e){if(rev===videoRevision&&category==="video")toast("error","视频加载失败",e.message);}
+  }
   function chooseCategory(value) {
     if(category===value)return;
-    category=value; pageIntent++;page=1; renderTags(); void load(true);
+    category=value; pageIntent++;page=1; videoRevision++;fetchVersion++;listRequest?.abort();listRequest=null;loading=false;
+    if(lightbox!==-1)close();
+    renderTags();videoMode();
+    if(category==="video"){void loadVideos();return;}
+    $g("gallery-empty").textContent="暂无生图记录";void load(true);
   }
   function renderTags() {
     const host=$g("gallery-custom-tags");if(!host)return;
@@ -45,7 +105,7 @@
   async function mutateTag(body) {
     const answer=await request(body);
     tags=answer.tags||[];
-    if(category!=="all"&&category!=="favorites"&&!tags.some(t=>t.id===category))category="all";
+    if(category!=="all"&&category!=="favorites"&&category!=="video"&&!tags.some(t=>t.id===category))category="all";
     renderTags();
     return answer;
   }
@@ -362,7 +422,7 @@
     return Math.min(120,cols*Math.max(1,Math.floor((height+gap+Math.min(24,rowHeight*0.12))/(rowHeight+gap))));
   }
   function calculatePageSize(){
-    const grid=$g("gallery-grid"),view=$g("view-gallery"),panel=grid.closest(".gallery-panel");
+    const grid=$g(category==="video"?"gallery-video-grid":"gallery-grid"),view=$g("view-gallery"),panel=grid.closest(".gallery-panel");
     if(view.hidden||!grid.clientWidth)return pageSize;
     const style=getComputedStyle(grid),gap=parseFloat(style.columnGap)||0;
     const panelStyle=getComputedStyle(panel);
@@ -410,6 +470,7 @@
   async function goPage(target){
     const count=Math.max(1,Math.ceil(total/pageSize));
     if(target<1||target>count)return;
+    if(category==="video"){page=target;renderVideos();return;}
     const intent=++pageIntent;page=target;render();
     // Metadata is small; sequential batches preserve the global viewer index.
     while(intent===pageIntent&&!$g("view-gallery").hidden&&items.length<Math.min(total,page*pageSize)){
@@ -420,6 +481,7 @@
     if(intent===pageIntent)render();
   }
   function render() {
+    if(category==="video"){renderVideos();return;}
     const grid=$g("gallery-grid");
     $g("gallery-count").textContent=total+" 张";
     $g("gallery-empty").hidden=Boolean(total||loading);
@@ -466,6 +528,7 @@
     render();
   }
   async function load(reset = true) {
+    if(category==="video"){videoMode();await loadVideos();return;}
     if (loading && !reset)return;
     if(reset && listRequest)listRequest.abort();
     loading=true;
@@ -1012,9 +1075,12 @@
   });
   setInterval(()=>{if(lightbox!==-1)void checkUpscaleJobs();},2300);
   window.MikuchinGallery={refresh:async()=>{
+    videoMode();
     await load(true);
+    if(category==="video")return;
     if(items.length<Math.min(total,page*pageSize))await goPage(page);
   },deactivate(){
+    videoRevision++;window.MikuchinVideoStudio?.closePlayer();
     pageIntent++;fetchVersion++;listRequest?.abort();listRequest=null;loading=false;
     if(lightbox!==-1)close();
   }};

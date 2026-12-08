@@ -75,13 +75,14 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
 let tab = "chat";
 function showTab(name) {
   const previous = tab;
-  tab = ["chat", "images", "gallery", "characters", "monitor", "settings", "about"].includes(name) ? name : "chat";
+  tab = ["chat", "images", "video", "gallery", "characters", "monitor", "settings", "about"].includes(name) ? name : "chat";
   if(previous!==tab){
     if(previous==="images")window.MikuchinImageStudio?.deactivate?.();
+    if(previous==="video")window.MikuchinVideoStudio?.deactivate?.();
     if(previous==="gallery")window.MikuchinGallery?.deactivate?.();
   }
   for (const b of document.querySelectorAll(".st-tab")) b.setAttribute("aria-selected", String(b.dataset.tab === tab));
-  for (const v of ["chat", "images", "gallery", "characters", "monitor", "settings", "about"]) $(`view-${v}`).hidden = v !== tab;
+  for (const v of ["chat", "images", "video", "gallery", "characters", "monitor", "settings", "about"]) $(`view-${v}`).hidden = v !== tab;
   if (tab === "images" && !matchMedia("(max-width: 760px)").matches) $("img-natural").focus({preventScroll:true});
   if (location.hash.slice(1) !== tab) history.replaceState(null, "", tab === "chat" ? location.pathname : `#${tab}`);
   // Opening Chat on a phone should not summon the software keyboard.
@@ -90,6 +91,8 @@ function showTab(name) {
   if (tab === "settings") {loadConfig(); window.polyCharactersLoad?.(); void window.MikuchinImageApi?.refresh();
     void window.MikuchinLocalModels?.refresh();void window.MikuchinReferenceLibrary?.refresh();}
   if (tab === "images") void window.MikuchinImageStudio?.refresh();
+  if (tab === "video") void window.MikuchinVideoStudio?.refresh();
+  if (tab === "settings") void window.MikuchinVideoStudio?.refreshSettings();
   if (tab === "gallery") void window.MikuchinGallery?.refresh();
   if (tab === "settings") void window.MikuchinChatApi?.refresh();
   if (tab === "characters" && window.polyCharactersLoad) window.polyCharactersLoad();
@@ -124,6 +127,8 @@ async function loadHealth() {
     $("chat-empty-sub").textContent = `${health.model} ${tail}`;
     window.MikuchinChatApi?.refresh();
     $("tab-btn-images").hidden = !health.image_generation;
+    $("tab-btn-video").hidden = !health.video_generation;
+    if (location.hash === "#video" && health.video_generation && tab !== "video") showTab("video");
     if (location.hash === "#images" && health.image_generation && tab !== "images") showTab("images");
   } catch (e) {
     setTimeout(loadHealth, 2000);

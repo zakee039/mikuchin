@@ -1,10 +1,12 @@
 """Strict server-owned OpenAI image-tool schema and decision parser.
 
-Model output is untrusted. It can supply ONLY a natural-language prompt or edit
-instruction. All executable choices (profile, size, LoRA, upscale, billing)
+Model output is untrusted. It can supply a natural-language prompt or edit
+instruction and an optional boolean requesting the assigned character reference. All executable choices (profile, size, LoRA, upscale, billing)
 come from Mikuchin's persisted user settings and local provider catalog.
 """
 from __future__ import annotations
+import base64
+import copy
 import json
 import re
 
@@ -86,21 +88,20 @@ def parse_decision(data: dict) -> dict:
                           parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
     except (ValueError, TypeError) as exc:
         raise InvalidToolCall("Invalid or incomplete tool argument JSON") from exc
-    if not isinstance(args, dict) or set(args) != {expected}:
-        raise InvalidToolCall("Tool arguments must contain only " + expected)
+    if not isinstance(args, dict) or expected not in args or set(args)-{expected,"use_character_reference"}:
+        raise InvalidToolCall("Unsupported tool arguments")
+    if "use_character_reference" in args and type(args["use_character_reference"]) is not bool:
+        raise InvalidToolCall("use_character_reference must be boolean")
     text = args[expected]
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 12_000 or "\x00" in text:
         raise InvalidToolCall("Invalid tool prompt/instruction")
-    return {"kind": "tool", "name": name, "tool_call_id": ident,
-            "arguments": {expected: text.strip()}}
+    clean={expected:text.strip()}
+    if "use_character_reference" in args:
+        clean["use_character_reference"]=args["use_character_reference"]
+    return {"kind":"tool","name":name,"tool_call_id":ident,"arguments":clean}
 
 
-def resolve_image_request(cards, jobs, decision: dict):
-    """Freeze a trusted image request and billing classification before dispatch.
-
-    A selected missing profile is never silently substituted with an online one.
-    Default on a fresh instance may resolve to the first configured LOCAL model.
-    """
+def _selected_image_profile(cards,jobs):
     try:
         from . import local_images, image_providers
     except ImportError:
@@ -114,6 +115,61 @@ def resolve_image_request(cards, jobs, decision: dict):
     matching = next((m for m in models if m.get("id") == selected and m.get("available")), None)
     if not matching and selected == "default":
         matching = next((m for m in models if m.get("available") and m.get("family") == "qwen_turbo"), None)
+    return global_settings,matching
+
+
+def character_reference_context(cards,jobs,session):
+    """Use only the server-owned explicit session assignment, never a default
+    role or a card ID supplied by the model. No image bytes enter the chat LLM."""
+    if cards is None or jobs is None:
+        return None
+    card=cards.assigned_card(session)
+    if not card or not card.get("reference_image"):
+        return None
+    try:
+        _,profile=_selected_image_profile(cards,jobs)
+        if not profile or profile.get("reference_mode") not in ("single","multi"):
+            return None
+        path=cards.image_file(card["id"])
+        if not path or not 0<path.stat().st_size<=5*1024*1024:
+            return None
+    except (ValueError,OSError):
+        return None
+    return {"card_id":card["id"],"profile":profile["id"],"mode":profile["reference_mode"]}
+
+
+def character_reference_tools(context,schemas=TOOL_SCHEMAS):
+    tools=copy.deepcopy(list(schemas))
+    if context:
+        for tool in tools:
+            fn=tool["function"]
+            if fn["name"]=="edit_image" and context["mode"]!="multi":
+                fn["description"]+=" The single reference slot is reserved for the previous generated image."
+                continue
+            fn["parameters"]["properties"]["use_character_reference"]={
+                "type":"boolean","description":"True only when the assigned character's appearance is relevant to this image; false or omitted otherwise. Respect explicit user reference preferences."}
+    return tools
+
+
+def character_reference_asset(cards,jobs,session,decision,context):
+    if not decision["arguments"].get("use_character_reference",False):
+        return None
+    current=character_reference_context(cards,jobs,session)
+    if not context or current!=context or (decision["name"]=="edit_image" and current["mode"]!="multi"):
+        raise InvalidToolCall("角色参考图不可用或角色/模型已变更，未提交生图任务")
+    path=cards.image_file(context["card_id"])
+    if path is None:
+        raise InvalidToolCall("角色参考图已移除，未提交生图任务")
+    with path.open("rb") as stream:
+        raw=stream.read(5*1024*1024+1)
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw)>5*1024*1024:
+        raise InvalidToolCall("角色参考图无效或超过大小限制，未提交生图任务")
+    return {"name":"character-reference.png","data_url":"data:image/png;base64,"+base64.b64encode(raw).decode("ascii")}
+
+
+def resolve_image_request(cards, jobs, decision: dict):
+    """Freeze a trusted image request and billing classification before dispatch."""
+    global_settings,matching=_selected_image_profile(cards,jobs)
     if not matching:
         raise ValueError("先在全局设置中选定可用的生图模型（不会自动改用收费模型）")
     config = global_settings.get("chat_image_settings")

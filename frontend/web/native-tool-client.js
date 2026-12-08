@@ -99,6 +99,19 @@
       return message;
     }
     let t=(message.tools || []).find(t=>t.native_turn_id===turn.turn_id);
+    // Keep model prose distinct from asynchronous task acknowledgements and tails.
+    if(typeof turn.preamble==="string" && turn.preamble.trim())
+      message.native_preamble=turn.preamble;
+    else if(!t && typeof message.native_preamble!=="string")
+      message.native_preamble=String(message.text||"");
+    const preamble=String(message.native_preamble||"");
+    const withPreamble=tail=>{
+      tail=String(tail||"");
+      if(!preamble.trim())return tail;
+      if(!tail.trim()||tail.trim()===preamble.trim())return preamble;
+      if(tail.startsWith(preamble))return tail;
+      return preamble+"\n\n"+tail;
+    };
     if(!t){
       t={id:tool.tool_call_id,native_turn_id:turn.turn_id,
         image_request_id:turn.turn_id,at:0,rat:0,created_at:Date.now()};
@@ -134,17 +147,17 @@
     if(turn.state==="awaiting_approval"){
       t.state="writing";t.result="等待在线生图授权（尚未计费）";
       t.status_label="待确认";
-      message.text="";
+      message.text=preamble;
     } else if(turn.state==="queued" || turn.state==="running"){
       t.state="running";t.result=stage(job.phase);
       t.status_label=turn.state==="queued"?"排队中":t.result;
-      message.text=message.native_background ?
-        (message.native_start_text || "正在准备这次生图任务的回复…") : "";
+      message.text=withPreamble(message.native_background ?
+        (message.native_start_text || (preamble.trim()?"":"正在准备这次生图任务的回复…")) : "");
     } else if(turn.state==="image_done" || turn.state==="vision_running"){
       t.state="running";t.ok=true;t.status_label="正在理解图片";
       t.result="图像已生成，正在识别实际画面…";
-      message.text=message.native_background ?
-        (message.native_start_text || "正在准备这次生图任务的回复…") : "";
+      message.text=withPreamble(message.native_background ?
+        (message.native_start_text || (preamble.trim()?"":"正在准备这次生图任务的回复…")) : "");
     } else if(turn.state==="failure_running"){
       t.state="error";t.ok=false;
       t.status_label="失败 · 正在解释";
@@ -152,8 +165,8 @@
       t.error_detail=job.error || t.result;
       t.error_category=job.error_category;
       if(job.state==="failed")t.status_label=errorLabel(t.error_detail,t.error_category);
-      message.text=message.native_background ?
-        (message.native_start_text || "正在整理这次调用的错误信息…") : "";
+      message.text=withPreamble(message.native_background ?
+        (message.native_start_text || (preamble.trim()?"":"正在整理这次调用的错误信息…")) : "");
     } else if(turn.state==="vision_done" || turn.state==="vision_failed"){
       t.state="done";t.ok=true;
       t.status_label="已完成";
@@ -166,11 +179,11 @@
         message.native_completion_text=turn.text || (turn.state==="vision_failed" ?
           "图片画好了，但这次视觉理解未完成。":"图片画好了，你看看！");
         message.native_completion_ready=true;
-        message.text=message.native_start_text || "图像任务已提交。";
+        message.text=withPreamble(message.native_start_text || (preamble.trim()?"":"图像任务已提交。"));
       }else{
         t.round=1;
-        message.text=turn.text || (turn.state==="vision_failed" ?
-          "图片已生成；视觉尾部回复未完成。" : "图片已生成。");
+        message.text=withPreamble(turn.text || (turn.state==="vision_failed" ?
+          "图片已生成；视觉尾部回复未完成。" : "图片已生成。"));
       }
     } else {
       t.state="error";t.ok=false;
@@ -183,11 +196,12 @@
         message.native_completion_type="failed";
         message.native_completion_text=turn.text || "图像生成失败了，请查看任务卡片。本次没有自动重试。";
         message.native_completion_ready=true;
-        message.text=message.native_start_text || "图像任务已提交。";
+        message.text=withPreamble(message.native_start_text || (preamble.trim()?"":"图像任务已提交。"));
       }else{
-        message.text=turn.text || t.result;
+        message.text=withPreamble(turn.text || t.result);
       }
     }
+    t.at=preamble.length;
     recordStage(t,t.status_label);
     return message;
   }

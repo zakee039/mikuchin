@@ -94,6 +94,8 @@
   document.body.append(dialog);
   const find=s=>dialog.querySelector(s), grid=find(".reference-grid"), query=find("input"), category=find(".reference-category"), message=find("[data-ref-message]"), confirm=find("[data-confirm]");
   let kind="pose",page=1,total=0,revision=0,searchTimer,committing=false;
+  let target=null;
+  const slots=()=>target?target.slots():window.MikuchinImageStudio?.referenceSlots()||0;
   const selected=new Map();
   const categoryTrigger=find(".reference-category-trigger"), categoryMenu=find(".reference-category-menu");
   let categoryValue="", categoryOptions=[""];
@@ -147,9 +149,9 @@
 
   const secure=()=>window.MikuchinSecureImages;
   function updateSelection(){
-    const slots=window.MikuchinImageStudio?.referenceSlots()||0;
-    find("[data-ref-count]").textContent="已选择 "+selected.size+" 项 · 可添加 "+slots+" 张";
-    confirm.disabled=committing||!selected.size||selected.size>slots;
+    const capacity=slots();
+    find("[data-ref-count]").textContent="已选择 "+selected.size+" 项 · 可添加 "+capacity+" 张";
+    confirm.disabled=committing||!selected.size||selected.size>capacity;
     for(const button of grid.querySelectorAll("button[data-id]")){
       button.setAttribute("aria-pressed",String(selected.has(button.dataset.id)));
       button.disabled=committing;
@@ -180,7 +182,7 @@
         secure()?.observe(image,api+"/thumb/"+item.id);
         button.onclick=()=>{
           if(selected.has(item.id))selected.delete(item.id);
-          else if(selected.size<(window.MikuchinImageStudio?.referenceSlots()||0))selected.set(item.id,item);
+          else if(selected.size<slots())selected.set(item.id,item);
           else{message.textContent="当前生图模型的参考图数量已达上限。";return;}
           updateSelection();
         };
@@ -202,15 +204,17 @@
   confirm.onclick=async()=>{
     if(committing||!selected.size)return;
     committing=true;updateSelection();message.textContent="正在导入参考图…";
-    try{await window.MikuchinImageStudio.selectLibraryReferences([...selected.keys()]);dialog.close();}
+    try{if(target)await target.select([...selected.values()]);else await window.MikuchinImageStudio.selectLibraryReferences([...selected.keys()]);dialog.close();}
     catch(e){message.textContent=String(e.message||e);}
     finally{committing=false;updateSelection();}
   };
-  get("img-pick-reference").onclick=async()=>{
+  async function open(custom=null){
     if(dialog.open)return;
+    target=custom;
     selected.clear();kind="pose";page=1;query.value="";setCategoryOptions([]);
     dialog.showModal();updateSelection();await search();
-  };
-  window.MikuchinReferenceLibrary={refresh,deactivate(){if(dialog.open&&!committing)dialog.close();}};
+  }
+  get("img-pick-reference").onclick=()=>void open();
+  window.MikuchinReferenceLibrary={refresh,open,deactivate(){if(dialog.open&&!committing)dialog.close();}};
   if(location.hash==="#settings")void refresh();
 })();

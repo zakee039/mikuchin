@@ -93,6 +93,7 @@
     get("mk-api-seed").checked = !!item?.seed;
     get("mk-api-steps").checked = !!item?.steps;
     get("mk-api-chat-confirm").checked = item?.chat_confirm_each_call === true;
+    get("mk-api-async").checked = item?.supports_async === true;
     get("mk-api-sizes").value = item?.sizes || "standard";
     get("mk-api-quality").value = item?.quality || "medium";
     get("mk-api-output-format").value = item?.output_format || "jpeg";
@@ -232,6 +233,7 @@
       negative: get("mk-api-negative").checked,
       seed: get("mk-api-seed").checked, steps: get("mk-api-steps").checked,
       chat_confirm_each_call: get("mk-api-chat-confirm").checked,
+      supports_async: get("mk-api-async").checked,
       sizes: get("mk-api-sizes").value,
       quality: get("mk-api-quality").value,
       output_format: get("mk-api-output-format").value,

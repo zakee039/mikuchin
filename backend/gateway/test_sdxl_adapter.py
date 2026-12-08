@@ -152,7 +152,7 @@ class SdxlAdapterTests(unittest.TestCase):
         coordinator.store=ChatTurnStore(self.root)
         coordinator.server=SimpleNamespace(
             image_jobs=self.jobs,
-            characters=SimpleNamespace(snapshot=lambda:{
+            characters=SimpleNamespace(assigned_card=lambda session:None,snapshot=lambda:{
                 "global":{"chat_image_profile":ident}}))
         request={"session_id":"a"*32,"turn_id":"b"*32,"model":"test-model",
                  "messages":[{"role":"user","content":"绘制一张初音未来的二次元图"}]}

@@ -109,6 +109,19 @@ class DurableTurns(unittest.TestCase):
         self.assertFalse(self.store.decision_text(SESSION,TURN,"second"))
         self.assertEqual(self.store.public(SESSION,TURN)["text"],"response")
 
+    def test_tool_preamble_is_independent_and_persistent(self):
+        self.store.create(SESSION,TURN,self.request)
+        self.store.decision_tool(SESSION,TURN,{"name":"generate_image",
+            "tool_call_id":"c1","arguments":{"prompt":"cat"}},{"prompt":"cat"},
+            {"profile":"api-pay","online":True,"require_approval":False},
+            preamble="Original assistant prose")
+        self.assertEqual(self.store.public(SESSION,TURN)["preamble"],"Original assistant prose")
+        self.store.transition(SESSION,TURN,"queued","vision_done",text="Vision tail")
+        restored=ChatTurnStore(self.temp.name)
+        result=restored.public(SESSION,TURN)
+        self.assertEqual(result["preamble"],"Original assistant prose")
+        self.assertEqual(result["text"],"Vision tail")
+
     def test_online_requires_one_time_token(self):
         self.store.create(SESSION,TURN,self.request)
         token=self.store.decision_tool(SESSION,TURN,{"name":"generate_image",

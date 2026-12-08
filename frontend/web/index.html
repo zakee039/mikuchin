@@ -7,10 +7,10 @@
 <link rel="icon" href="web/mikuchin-logo.svg?v=1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
-<link rel="stylesheet" href="web/app.css?v=20261208-miku-style">
+<link rel="stylesheet" href="web/app.css?v=20261208-video-task-cards">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
 <link rel="stylesheet" href="web/image-api.css?v=20261207-reference-viewer">
-<link rel="stylesheet" href="web/gallery.css?v=20261207-gallery-fit">
+<link rel="stylesheet" href="web/gallery.css?v=20261208-video-tabs">
 <link rel="stylesheet" href="web/chat-image-viewer.css?v=20261121-fullscreen-floating">
 <script>
   // the theme before the first paint: the saved choice, else the system's
@@ -29,6 +29,8 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg>Chat</button>
     <button class="st-tab" role="tab" id="tab-btn-images" aria-controls="view-images" aria-selected="false" data-tab="images" hidden>
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-image"/></svg>Images</button>
+    <button class="st-tab" role="tab" id="tab-btn-video" aria-controls="view-video" aria-selected="false" data-tab="video" hidden>
+      <svg class="st-icon st-icon--sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>视频</button>
     <button class="st-tab" role="tab" id="tab-btn-gallery" aria-controls="view-gallery" aria-selected="false" data-tab="gallery">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-layers"/></svg>Gallery</button>
     <button class="st-tab" role="tab" id="tab-btn-characters" aria-controls="view-characters" aria-selected="false" data-tab="characters">
@@ -348,6 +350,78 @@
     </div>
   </dialog>
 
+  <!-- ============================ Video ============================ -->
+  <section class="view view--video" id="view-video" role="tabpanel" aria-labelledby="tab-btn-video" hidden>
+    <div class="about">
+      <form class="st-card img-form" id="video-form">
+        <div class="reference-heading"><span class="card-title">生成视频</span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" id="video-pick-reference">挑选素材</button><button type="button" class="st-btn st-btn--secondary" id="video-open-settings">视频 API 设置</button></div></div>
+        <label class="st-field">自然语言<textarea class="st-input img-prompt" id="video-prompt" rows="5" maxlength="6000" required placeholder="描述视频内容、动作、镜头运动与场景…"></textarea></label>
+        <div class="video-parameters video-main-row">
+        <label class="st-field">视频模型<select class="st-input" id="video-model"><option value="">尚未配置视频 API</option></select></label>
+        <label class="st-field">生成方式<select class="st-input" id="video-mode"><option value="text">文生视频</option><option value="image">图生视频</option><option value="frames">首尾帧</option></select></label>
+
+          <label class="st-field">时长（秒）<input class="st-input" id="video-seconds" type="number" min="1" max="15" value="5" required></label>
+          <label class="st-field">分辨率<span id="video-fixed-control"><select class="st-input" id="video-size"><option value="832x416">832 × 416</option><option value="960x480" selected>960 × 480</option><option value="1088x544">1088 × 544</option><option value="1216x608">1216 × 608</option><option value="1344x672">1344 × 672</option><option value="416x832">416 × 832</option><option value="480x960">480 × 960</option><option value="544x1088">544 × 1088</option><option value="608x1216">608 × 1216</option><option value="672x1344">672 × 1344</option></select></span><input class="st-input" id="video-resolved-size" readonly hidden aria-label="实际提交分辨率"></label>
+        </div>
+        <div class="video-resolution-modes" role="group" aria-label="分辨率模式">
+          <span class="muted small">分辨率模式</span>
+          <div class="video-resolution-switch">
+            <button type="button" data-video-resolution="fixed" aria-pressed="true">固定</button>
+            <button type="button" data-video-resolution="custom" aria-pressed="false">手动输入</button>
+            <button type="button" data-video-resolution="region" aria-pressed="false" disabled title="请切换为图生视频或首尾帧">框选</button>
+          </div>
+        </div>
+        <div id="video-custom" hidden>
+          <div class="video-parameters"><label class="st-field">宽度<input class="st-input" id="video-width" type="number" step="any" value="960"></label><label class="st-field">高度<input class="st-input" id="video-height" type="number" step="any" value="480"></label></div>
+          <p class="muted small video-resolution-result" id="video-custom-result" role="status"></p>
+        </div>
+        <div id="video-region" hidden>
+          <div class="video-parameters"><label class="st-field">框选基准<select class="st-input" id="video-region-source"><option value="">请上传参考图</option></select></label><label class="st-field">长边<select class="st-input" id="video-region-long"><option value="800">800</option><option value="1024" selected>1024</option><option value="1248">1248</option></select></label></div>
+          <p class="muted small video-resolution-result" id="video-region-result" role="status"></p>
+        </div>
+        <div class="video-frame-grid" id="video-frame-grid" hidden>
+          <div class="img-reference video-frame" id="video-reference-wrap">
+            <div class="img-reference-head"><strong>首帧参考图</strong><label class="st-btn st-btn--secondary img-ref-upload" for="video-reference">上传图片</label><input type="file" id="video-reference" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="st-btn st-btn--secondary" id="video-reference-clear" hidden>移除</button></div>
+            <div id="video-reference-preview" class="video-crop-host" hidden></div>
+            <span class="muted small">拖动裁剪框，滚轮或滑块缩放。</span>
+          </div>
+          <div class="img-reference video-frame" id="video-last-wrap" hidden>
+            <div class="img-reference-head"><strong>尾帧参考图</strong><label class="st-btn st-btn--secondary img-ref-upload" for="video-last">上传图片</label><input type="file" id="video-last" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="st-btn st-btn--secondary" id="video-last-clear" hidden>移除</button></div>
+            <div id="video-last-preview" class="video-crop-host" hidden></div>
+            <span class="muted small">首尾帧均可独立使用。</span>
+          </div>
+        </div>
+        <div class="video-audio-row"><label class="mk-api-check"><input type="checkbox" id="video-audio-enabled" checked>生成音轨</label><label class="mk-api-check" id="video-music-wrap"><input type="checkbox" id="video-music">允许背景音乐</label></div>
+        <label class="st-field" id="video-audio-description">声音 / 配乐（可选）<textarea class="st-input img-prompt" id="video-audio" rows="2" maxlength="1000" placeholder="描述人声、环境音或音效"></textarea></label>
+        <p class="muted small">成片完成后自动下载保存。关闭音轨将请求无声视频；关闭背景音乐仅通过提示词约束。支持新规范的服务商保留成片 30 分钟。</p>
+        <div class="img-actions"><p class="muted small" id="video-submit-status" role="status">等待生成</p><button class="st-btn st-btn--primary" id="video-submit" type="submit" disabled>生成视频</button></div>
+      </form>
+      <section class="st-card img-job-panel" aria-labelledby="video-job-heading">
+        <div class="img-job-head">
+          <div><strong class="card-title" id="video-job-heading">视频任务</strong><span class="muted small" id="video-task-count" role="status"></span></div>
+          <div class="img-job-actions"><button class="st-btn st-btn--secondary" id="video-refresh" type="button">刷新</button></div>
+        </div>
+        <div class="mk-category-tabs" id="video-job-tabs" role="group" aria-label="视频任务筛选">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="active" aria-pressed="false">进行中</button>
+          <button type="button" data-filter="failed" aria-pressed="false">失败</button>
+          <button type="button" data-filter="completed" aria-pressed="false">已完成</button>
+        </div>
+        <div id="video-task-list" class="video-task-list"><p class="muted small">暂无视频任务</p></div>
+      </section>
+    </div>
+  </section>
+  <dialog id="video-job-log" class="video-job-log" aria-labelledby="video-job-log-title">
+    <header><h3 id="video-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
+    <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
+  </dialog>
+  <dialog class="reference-library-dialog video-player-dialog" id="video-player-dialog" aria-label="视频预览">
+    <header class="reference-heading"><strong>视频预览</strong><button type="button" class="st-btn st-btn--secondary" id="video-player-close">关闭</button></header>
+    <video id="video-player" controls playsinline preload="none" hidden></video>
+    <p class="muted small" id="video-player-status" role="status"></p>
+    <footer class="reference-heading"><span class="muted small">本地保存的视频文件</span><button type="button" class="st-btn st-btn--secondary" id="video-download" disabled>下载 MP4</button></footer>
+  </dialog>
+
   <!-- ============================ Gallery ============================ -->
   <section class="view view--gallery" id="view-gallery" role="tabpanel" aria-labelledby="tab-btn-gallery" hidden>
     <div class="st-card gallery-panel">
@@ -355,6 +429,8 @@
         <div class="gallery-tag-strip">
           <button type="button" class="gallery-tag-arrow" id="gallery-tags-prev" aria-label="向左滚动标签" hidden>‹</button>
           <div class="mk-category-tabs gallery-category-tabs" id="gallery-tags" aria-label="画廊分类">
+            <button type="button" data-category="video" aria-pressed="false">视频</button>
+            <span class="gallery-media-divider" aria-hidden="true"></span>
             <button type="button" data-category="all" aria-pressed="true">全部</button>
             <button type="button" data-category="favorites" aria-pressed="false">收藏</button>
             <span id="gallery-custom-tags"></span>
@@ -379,6 +455,7 @@
         <button class="st-btn st-btn--secondary gallery-selection-done" id="gallery-selection-done" type="button">完成</button>
       </div>
       <div id="gallery-grid" class="gallery-grid" aria-live="polite"></div>
+      <div id="gallery-video-grid" class="gallery-grid video-gallery-grid" hidden aria-live="polite"></div>
       <div id="gallery-empty" class="gallery-empty muted" hidden>暂无生图记录</div>
       <div class="gallery-footer"><nav id="gallery-pages" class="gallery-pages" aria-label="画廊分页"></nav><span id="gallery-count" hidden></span><button id="gallery-more" type="button" hidden></button></div>
     </div>
@@ -600,6 +677,11 @@
         <div class="mk-image-model-section-title">API 服务</div>
         <div id="mk-api-list" class="mk-api-list"></div>
       </div>
+      <div class="st-card mk-image-services" id="video-api-settings">
+        <div class="mk-image-services-head"><span class="card-title">视频服务</span><button type="button" class="st-btn st-btn--secondary" id="video-api-add">＋ 添加 API 服务</button></div>
+        <div class="mk-api-list" id="video-api-list"></div>
+
+      </div>
       <div class="st-card">
         <span class="card-title">Connect your tools</span>
         <p class="muted">Any OpenAI- or Anthropic-compatible client works with these addresses.</p>
@@ -717,6 +799,28 @@
     </div>
   </div>
 </aside>
+<dialog class="st-card mk-api-dialog video-api-dialog" id="video-api-dialog" aria-labelledby="video-api-title">
+  <div class="mk-api-heading"><span class="card-title" id="video-api-title">添加 API 服务</span><button class="st-btn st-btn--secondary" id="video-api-close" type="button" aria-label="关闭">✕</button></div>
+  <form id="video-api-form" class="mk-api-form">
+    <div class="mk-api-two">
+      <label class="st-field">服务名称<input class="st-input" id="video-api-name" maxlength="80" required placeholder="例如：云端视频"></label>
+      <label class="st-field">API 类型<input class="st-input" readonly value="异步 Videos API"></label>
+    </div>
+    <label class="st-field">Base URL<input class="st-input" id="video-api-base" type="url" placeholder="https://api.example.com/v1" required spellcheck="false"></label>
+    <label class="mk-api-check"><input type="checkbox" id="video-api-proxy">通过代理访问</label>
+    <label class="st-field mk-api-proxy-address" id="video-api-proxy-wrap" hidden>代理地址<input class="st-input" id="video-api-proxy-url" placeholder="socks5h://127.0.0.1:7897" spellcheck="false"></label>
+    <div class="mk-api-two">
+      <label class="st-field">API Key<input class="st-input" id="video-api-key" type="password" autocomplete="new-password" placeholder="编辑时留空保留原密钥"></label>
+      <div class="st-field mk-api-model-field">
+        <label for="video-api-model">模型 ID</label>
+        <div class="mk-api-model-row"><input class="st-input" id="video-api-model" maxlength="120" required placeholder="video-model-id"><button type="button" class="st-btn st-btn--secondary" id="video-api-discover">获取模型</button></div>
+        <select class="st-input" id="video-api-models" aria-label="探测到的视频模型" hidden></select>
+      </div>
+    </div>
+    <p class="muted small" id="video-api-status" role="status"></p>
+    <div class="mk-api-actions"><button type="button" class="st-btn st-btn--secondary" id="video-api-cancel">取消</button><button type="submit" class="st-btn st-btn--primary" id="video-api-save">保存服务</button></div>
+  </form>
+</dialog>
 <div class="mk-api-backdrop" id="mk-chat-api-backdrop" hidden>
   <div class="st-card mk-api-dialog" role="dialog" aria-modal="true" aria-labelledby="mk-chat-api-title">
     <div class="mk-api-heading"><span class="card-title" id="mk-chat-api-title">添加 API 服务</span><button class="st-btn st-btn--secondary" id="mk-chat-api-close" type="button" aria-label="关闭">✕</button></div>
@@ -759,10 +863,11 @@
           <span class="muted small" id="mk-api-discover-status" role="status" hidden></span>
         </div>
       </div>
-      <div class="st-field">参考图能力<div class="mk-api-choices">
+      <div class="mk-api-reference-row"><div class="st-field">参考图能力<div class="mk-api-choices">
         <label><input type="radio" name="mk-api-ref" value="multi" checked>多图</label>
         <label><input type="radio" name="mk-api-ref" value="single">单图</label>
         <label><input type="radio" name="mk-api-ref" value="none">不支持</label></div></div>
+      <div class="st-field"><div class="reference-heading"><span>支持异步</span><a href="/api-spec.html" target="_blank" rel="noopener noreferrer">查看说明</a></div><label class="mk-api-check mk-api-async-toggle"><input type="checkbox" id="mk-api-async">启用异步接口</label></div></div>
       <div class="st-field">其他能力<div class="mk-api-checks">
         <label class="mk-api-check"><input type="checkbox" id="mk-api-negative">Negative Prompt</label>
         <label class="mk-api-check"><input type="checkbox" id="mk-api-seed">Seed</label>
@@ -848,16 +953,16 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.6.0-v0.2.20-poly.11"></script>
+<script src="web/versions.js?v=0.7.0-v0.2.20-poly.12"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
-<script src="web/native-tool-client.js?v=20261126-error-category"></script>
+<script src="web/native-tool-client.js?v=20261208-preserve-preamble"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
 <script src="web/native-turn-stream.js?v=20261121-native-stream-fix"></script>
-<script src="web/app.js?v=20261208-reference"></script>
+<script src="web/app.js?v=20261208-video-v2"></script>
 <script src="web/chat-api-settings.js?v=20261207-chat-model-theme"></script>
 <script src="web/image-resolution.js?v=20261119-square-1536"></script>
 <script src="web/disk-images.js?v=20261208-reference"></script>
-<script src="web/auth-images.js?v=20261208-reference"></script>
+<script src="web/auth-images.js?v=20261208-video-v2"></script>
 <script src="web/disk-cache-settings.js?v=20261207-disk-cache"></script>
 <script src="web/chat-image-viewer.js?v=20261121-readonly"></script>
 <script src="web/reference-normalize.js?v=20261121-reference-normalize"></script>
@@ -866,15 +971,16 @@
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
 <script src="web/image-studio.js?v=20261208-reference"></script>
-<script src="web/reference-library.js?v=20261208-miku-style"></script>
+<script src="web/reference-library.js?v=20261208-video-v2"></script>
+<script src="web/video-studio.js?v=20261208-video-task-tabs"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
 <script src="web/i18n-data.js?v=20261126-chat-discovery"></script>
 <script src="web/gallery-i18n.js?v=20261119-mobile-viewer"></script>
 <script src="web/i18n.js"></script>
-<script src="web/dropdown.js?v=20261207-v058-controls"></script>
-<script src="web/image-api-settings.js?v=20261126-chunked"></script>
+<script src="web/dropdown.js?v=20261208-video-v2"></script>
+<script src="web/image-api-settings.js?v=20261208-async"></script>
 <script src="web/local-model-settings.js?v=20261121-sdxl-adapter"></script>
-<script src="web/gallery.js?v=20261208-reference"></script>
+<script src="web/gallery.js?v=20261208-video-v2"></script>
 </body>
 </html>

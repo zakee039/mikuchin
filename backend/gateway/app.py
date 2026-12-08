@@ -40,6 +40,7 @@ try:
     from .chat_turn_service import TurnCoordinator
     from .chat_turns import TurnForbidden
     from .reference_library import ReferenceLibrary, MAX_ARCHIVE
+    from .video_jobs import VideoJobs
 except ImportError:  # unittest discover -s backend/gateway imports app as a top-level module
     from conversations import ConversationStore, MissingConversation, valid_id
     from characters import CharacterStore, card_from_tavern
@@ -56,6 +57,7 @@ except ImportError:  # unittest discover -s backend/gateway imports app as a top
     from chat_turn_service import TurnCoordinator
     from chat_turns import TurnForbidden
     from reference_library import ReferenceLibrary, MAX_ARCHIVE
+    from video_jobs import VideoJobs
 
 LOG = logging.getLogger("mikuchin.gateway")
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -81,6 +83,8 @@ IMAGE_MODELS = "/v1/mikuchin/image-models"
 LOCAL_IMAGE_MODELS = "/v1/mikuchin/local-image-models"
 IMAGE_REFERENCE = "/v1/mikuchin/image-job-reference/"
 REFERENCE_LIBRARY = "/v1/mikuchin/reference-library"
+VIDEO_JOBS = "/v1/mikuchin/video-jobs"
+VIDEO_SERVICE = "/v1/mikuchin/video-api-service"
 GALLERY = "/v1/mikuchin/gallery"
 GALLERY_THUMB = GALLERY + "/thumb/"
 GALLERY_ITEM = GALLERY + "/item"
@@ -103,7 +107,7 @@ class GatewayServer(ThreadingHTTPServer):
                  conversations: ConversationStore | None = None,
                  characters: CharacterStore | None = None,
                  image_jobs: ImageJobStore | None = None,
-                 tool_calling_enabled: bool | None = None):
+                 tool_calling_enabled: bool | None = None, video_root=None):
         if not api_key or not upstream_key:
             raise ValueError("Both gateway and upstream API keys are required")
         if upstream_host not in ("127.0.0.1", "::1", "localhost"):
@@ -124,6 +128,12 @@ class GatewayServer(ThreadingHTTPServer):
         self.admission_draining = False
         self.active_posts = 0
         super().__init__(address, GatewayHandler)
+        self.video_jobs = None
+        if video_root is not None:
+            try:
+                self.video_jobs = VideoJobs(video_root, start=True, admission=self)
+            except (OSError, sqlite3.Error):
+                LOG.warning("Video storage unavailable; core Gateway remains enabled")
         # Read-only state recovery remains available even if the new feature
         # has been disabled after a failed rollout.
         self.chat_turns = (TurnCoordinator(self, image_jobs.root.parent)
@@ -147,6 +157,8 @@ class GatewayServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
     def server_close(self):
+        if self.video_jobs is not None:
+            self.video_jobs.close()
         if self.chat_turns is not None:
             self.chat_turns.close()
         super().server_close()
@@ -220,7 +232,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def _local_model_admin(self):
+    def _local_model_admin(self, message="本地模型导入仅允许服务器本机浏览器操作"):
         """Host-only import of model paths; reverse-proxied clients forbidden.
 
         Ordinary Bearer auth deliberately cannot register local executable
@@ -248,7 +260,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
              "X-Forwarded-Host","X-Real-IP","Forwarded")):
             allowed=False
         if not allowed:
-            self._error(403,"本地模型导入仅允许服务器本机浏览器操作","local_only")
+            self._error(403,message,"local_only")
         return allowed
 
     def do_OPTIONS(self):
@@ -268,7 +280,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # Public browser shell; all APIs, generated images and session data
         # remain behind the existing Bearer/Origin gate below.
         static_path = urlsplit(self.path).path
-        if static_path in ("/", "/index.html", "/monitor.html") or STATIC_FILE.fullmatch(static_path):
+        if static_path in ("/", "/index.html", "/monitor.html", "/api-spec.html") or STATIC_FILE.fullmatch(static_path):
             self._serve_static(static_path)
             return
         if not self._authorized():
@@ -280,6 +292,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         match = CHAT_TURN_PATH.fullmatch(path)
         if path == REFERENCE_LIBRARY or path.startswith(REFERENCE_LIBRARY + "/"):
             self._handle_reference_library_get(path)
+            return
+        if path in (VIDEO_JOBS, VIDEO_SERVICE) or path.startswith(VIDEO_JOBS + "/"):
+            self._handle_video(path)
             return
         if match and match.group(2) is None:
             self._handle_chat_turn_get(match.group(1))
@@ -348,7 +363,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "active_mutation_requests": self.server.active_posts,
                 "admin_draining": self.server.admission_draining,
                 "component": "mikuchin-gateway", "official_polystrata_reachable": reachable,
-                "official_polystrata_release": "v0.2.20-poly.11",
+                "official_polystrata_release": "v0.2.20-poly.12",
                 "model": str(upstream_health.get("model") or "official-polystrata")[:180],
                 # None is intentional when the upstream lacks a loaded flag:
                 # never misreport an unknown model as idle-unloaded.
@@ -358,6 +373,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "max_context": upstream_health.get("max_context") or 0,
                 "images": bool(upstream_health.get("images")),
                 "image_generation": any(x.get("available") for x in image_catalog),
+                "video_generation": self.server.video_jobs is not None,
                 # Image Studio can submit jobs to the independent Worker, but
                 # chat-triggered generation is a *different* contract. Never
                 # advertise it until the Gateway can orchestrate the tool and
@@ -409,6 +425,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             name = "index.html"
         elif path == "/monitor.html":
             name = "monitor.html"
+        elif path == "/api-spec.html":
+            name = "api-spec.html"
         else:
             match = STATIC_FILE.fullmatch(path)
             if match is None:
@@ -483,7 +501,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return
         private = (path == SESSIONS or path.startswith(SESSIONS + "/")
                    or path in (SAMPLING_DEFAULT, UI_LANGUAGE) or path == CHARACTERS
-                   or path in (IMAGE_JOBS,IMAGE_SERVICES,CHAT_SERVICES,MODEL_CONFIGS,LOCAL_IMAGE_MODELS,GALLERY,CHAT_TURNS,
+                   or path in (IMAGE_JOBS,IMAGE_SERVICES,CHAT_SERVICES,MODEL_CONFIGS,LOCAL_IMAGE_MODELS,GALLERY,CHAT_TURNS,VIDEO_JOBS,VIDEO_SERVICE,
                                CHAT_TURNS_STREAM)
                    or bool(CHAT_TURN_PATH.fullmatch(path)))
         if path not in INFERENCE_POSTS and not private:
@@ -527,6 +545,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._handle_chat_services(request)
             elif path in (IMAGE_JOBS,IMAGE_SERVICES):
                 self._handle_image_post(path,request)
+            elif path in (VIDEO_JOBS,VIDEO_SERVICE):
+                self._handle_video(path,request)
             elif path == LOCAL_IMAGE_MODELS:
                 if self._local_model_admin():
                     self._handle_local_image_model_post(request)
@@ -561,6 +581,59 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 return
         body = json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._proxy("POST", body)
+
+    def _handle_video(self, path, request=None):
+        jobs=self.server.video_jobs
+        if jobs is None:
+            self._error(503,"Video API module unavailable","unavailable")
+            return
+        try:
+            if path==VIDEO_SERVICE:
+                if request is None:
+                    self._json(200,{"service":jobs.service(),"services":jobs.services()})
+                elif request.get("action")=="discover":
+                    self._json(200,jobs.discover_models(request))
+                elif request.get("action")=="delete":
+                    self._json(200,jobs.delete_service(request.get("id")))
+                else:
+                    self._json(200,{"service":jobs.save_service(request),"services":jobs.services()})
+            elif path==VIDEO_JOBS:
+                if request is None:
+                    query=parse_qs(urlsplit(self.path).query)
+                    result={"job":jobs.detail(query["id"][0])} if query.get("id") else {"jobs":jobs.listing(completed=query.get("completed")==["1"])}
+                elif request.get("action")=="submit":
+                    result={"job":jobs.submit(request)}
+                else:
+                    result=jobs.action(request)
+                self._json(200,result)
+            elif request is None:
+                match=re.fullmatch(VIDEO_JOBS+r"/(content|reference|last-frame)/([a-f0-9]{32})",path)
+                if not match:
+                    self._error(404,"Video resource not found","not_found")
+                    return
+                reference=match[1]!="content"
+                file=jobs.media(match[2],reference,last=match[1]=="last-frame")
+                with file.open("rb") as stream:
+                    size=os.fstat(stream.fileno()).st_size
+                    self.send_response(200)
+                    self.send_header("Content-Type","image/jpeg" if reference else "video/mp4")
+                    self.send_header("Content-Length",str(size))
+                    self.send_header("Cache-Control","private, no-store")
+                    self.send_header("X-Content-Type-Options","nosniff")
+                    self._send_cors_headers()
+                    self.end_headers()
+                    try:
+                        while chunk:=stream.read(256*1024):
+                            self.wfile.write(chunk)
+                    except (ConnectionError,TimeoutError):
+                        self.close_connection=True
+            else:
+                self._error(404,"Video resource not found","not_found")
+        except (ValueError,TypeError,OverflowError) as exc:
+            self._error(400,str(exc),"invalid_video_request")
+        except (OSError,sqlite3.Error):
+            LOG.warning("Video storage unavailable")
+            self._error(503,"Video storage unavailable","unavailable")
 
     def _handle_reference_library_get(self, path):
         lib = self.server.reference_library
@@ -1248,7 +1321,7 @@ def main():
                        upstream_key=upstream_key, upstream_host="127.0.0.1",
                        upstream_port=args.upstream_port, allowed_origins=origins,
                        conversations=conversations, characters=characters,
-                       image_jobs=images) as server:
+                       image_jobs=images,video_root=os.path.join(data_dir,"video")) as server:
         LOG.info("Gateway on %s:%d; official PolyStrata on 127.0.0.1:%d",
                  args.host, args.port, args.upstream_port)
         try:

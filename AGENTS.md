@@ -6,6 +6,12 @@
 - 正式入口为 `runtime/tauri-target/debug/mikuchin.exe`，用户数据保存在 `user/`。旧版迁移工具、旧模型测试配置和预览构建入口已移除。测试使用 `backend/gateway`、`tests` 及前端各自的测试目录。
 
 
+## 2026-12-08 v0.7.0 and PolyStrata poly.12
+
+- Main, Launcher, Android 0.7.0 / 700. Official pin v0.2.20-poly.12 / 461eeedf3863208539302fe731624cfc2dbfd16e; official Windows archive SHA-256 verified. Gemma 26B real 131072-context text, SSE, CPU vision, automatic tool calling and KV save/unload/load/restore pass. Other registered models retain their previous inference settings; new opt-in engine features remain disabled.
+- Production configs switched only after shutdown. Rollback copies of model configurations, launcher and image/video databases: runtime/polystrata-v0.2.20-poly.12/pre-deploy-backup. Keep previous tokenizer assets; no upstream source edits.
+- Video Studio, async image API and character reference tools are described in docs/RELEASE_v0.7.0.md. No automatic replay of uncertain paid POST requests; source tag without Release.
+
 ## 2026-12-07 PolyStrata poly.11 and local model switching
 
 - Official pin v0.2.20-poly.11 / 7cef9524a6e938cc12a62da17e0380333938b05d supersedes poly.6. Gemma and Swift Qwen Flash Next validated; local config switching is global, uses idle/drain gates and restarts only the official child. See docs/NATIVE_POLYSTRATA_V0220_POLY11_2026-12-07.md.

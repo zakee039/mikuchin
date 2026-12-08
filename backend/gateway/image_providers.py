@@ -128,6 +128,7 @@ def public(entry):
         "chat_confirm_each_call",
         "timeout_seconds", "connect_timeout_seconds",
     ) if k in entry} | {"has_key": bool(entry.get("api_key")),
+                       "supports_async": entry.get("supports_async", False) is True,
                        "concurrency": entry.get("concurrency", 1),
                        "chat_confirm_each_call": entry.get("chat_confirm_each_call", False),
                        "timeout_seconds": entry.get("timeout_seconds", _READ_TIMEOUT),
@@ -186,6 +187,9 @@ def save_service(svc, payload):
             raise ImageServiceError("invalid image API quality or output format")
         if type(connect_timeout) is not int or not 5 <= connect_timeout <= 60:
             raise ImageServiceError("API connection timeout must be between 5 and 60 seconds")
+        supports_async = payload.get("supports_async", (prev or {}).get("supports_async", False))
+        if type(supports_async) is not bool:
+            raise ImageServiceError("supports_async must be boolean")
         proxy = payload.get("proxy", False)
         if not isinstance(proxy, bool):
             raise ImageServiceError("proxy must be a boolean")
@@ -214,6 +218,7 @@ def save_service(svc, payload):
             "seed": payload.get("seed") is True,
             "steps": payload.get("steps") is True, "sizes": sizes,
             "chat_confirm_each_call": confirm,
+            "supports_async": supports_async,
             "concurrency": concurrency,
             "timeout_seconds": timeout_seconds,
             "connect_timeout_seconds": connect_timeout,
@@ -618,6 +623,77 @@ def _network_trace(job_id, route, phase, elapsed, *, status=None, received=None,
     print("[mikuchin:image-api] " + " ".join(parts), flush=True)
 
 
+def _async_image(svc, service, params, refs, auth, check_cancel, stage, diagnostic_id):
+    """Explicit provider extension, one POST only. Retry GETs, never generation."""
+    timeout=service.get("timeout_seconds", _READ_TIMEOUT)
+    connect=service.get("connect_timeout_seconds", _CONNECT_TIMEOUT)
+    base=service["base_url"]+"/images/jobs"
+    params={k:v for k,v in params.items() if k in ("model","prompt","size","negative_prompt","seed","steps")}
+    params["response_format"]="url"
+    remote=None
+    try:
+        with _session(service) as session:
+            check_cancel()
+            stage("正在提交异步生图任务")
+            kwargs={"json":params}
+            if refs:
+                if len(refs)>3:
+                    raise ImageProviderError("异步接口最多支持3张参考图")
+                kwargs={"data":params,"files":[("image",(f"ref-{i}.{ext}",raw,mime)) for i,(raw,mime,ext) in enumerate(refs)]}
+            with session.post(base,headers=auth,**kwargs,timeout=(connect,min(timeout,60)),stream=True,allow_redirects=False) as r:
+                if r.status_code!=202:
+                    raise ImageProviderError(_provider_error(r,_read_json_response(r),secret=service["api_key"]))
+                obj=_read_json_response(r)
+            remote=obj.get("id") if isinstance(obj,dict) else None
+            if not isinstance(remote,str) or not re.fullmatch(r"imgjob_[A-Za-z0-9_-]{1,100}",remote):
+                remote=None
+                raise ImageProviderError("异步接口未返回有效任务ID；请核对供应商，不会重发")
+            stage("远端任务已接收："+remote)
+            if diagnostic_id and re.fullmatch(r"img-[0-9a-f]{24}",diagnostic_id) and getattr(svc,"root",None):
+                folder=Path(svc.root)/"async-remote"
+                folder.mkdir(parents=True,exist_ok=True)
+                target=folder/(diagnostic_id+".json")
+                tmp=target.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"remote_id":remote,"service_id":service["id"],"model":service["model"],"created_at":time.time()}),encoding="utf-8")
+                os.replace(tmp,target)
+            deadline=time.monotonic()+timeout
+            url=base+"/"+remote
+            completed=False
+            while time.monotonic()<deadline:
+                check_cancel()
+                try:
+                    with session.get(url+("/content" if completed else ""),headers=auth,timeout=(connect,min(timeout,30)),stream=True,allow_redirects=False) as r:
+                        if r.status_code in (429,500,502,503,504,409):
+                            stage("异步查询或下载暂时失败，继续原任务")
+                        elif r.status_code!=200:
+                            raise ImageProviderError(_provider_error(r,_read_json_response(r),secret=service["api_key"]))
+                        elif completed:
+                            if not r.headers.get("Content-Type","").lower().startswith("image/"):
+                                raise ImageProviderError("异步成品不是图片")
+                            raw=_read_response(r,limit=_MAX_OUTPUT)
+                            return raw
+                        else:
+                            status=_read_json_response(r)
+                            if not isinstance(status,dict) or status.get("id",remote)!=remote:
+                                raise ImageProviderError("异步任务ID不匹配")
+                            state=status.get("status")
+                            if state=="completed":
+                                completed=True
+                                stage("远端生成完成，正在下载成图")
+                                continue
+                            if state=="failed":
+                                raise ImageProviderError(_provider_error(r,status,secret=service["api_key"]))
+                            if state not in ("queued","in_progress"):
+                                raise ImageProviderError("未知异步任务状态")
+                            stage(("远端排队中：" if state=="queued" else "远端生成中：")+remote)
+                except requests.RequestException:
+                    stage("异步查询或下载网络异常，继续原任务")
+                time.sleep(2)
+            raise ImageProviderError("异步查询超时；远端任务可能仍在运行："+remote)
+    except (requests.RequestException,ValueError,OSError):
+        raise ImageProviderError("异步请求异常；不会自动重新提交"+("，远端ID："+remote if remote else "，请核对供应商")) from None
+
+
 def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
     """Call standard /images/generations or /images/edits; return Mikuchin's PNG response shape."""
     ident = ident or req.get("strata_image_profile")
@@ -710,6 +786,21 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
     stage("正在建立 API 连接")
     trace("request_start")
     url = service["base_url"] + ("/images/edits" if refs else "/images/generations")
+    if service.get("supports_async") is True:
+        image=_async_image(svc,service,params,refs,auth,check_cancel,stage,diagnostic_id)
+        check_cancel()
+        stage("正在保存图片")
+        png=_png(image)
+        name=None
+        if getattr(svc,"root",None):
+            folder=Path(svc.root)/"generated-images"
+            folder.mkdir(parents=True,exist_ok=True)
+            name=secrets.token_hex(16)+".png"
+            (folder/name).write_bytes(png)
+        return {"created":int(time.time()),"model":service["model"],"size":size,"output_format":"png",
+                "data":[{"b64_json":base64.b64encode(png).decode("ascii"),"revised_prompt":prompt}],
+                "strata":{"image_profile":service["id"],"provider":"api","reference_count":len(refs),
+                          "seconds":round(time.monotonic()-start,2),"image_file":name,"upscale_applied":False}}
     try:
         with _cancel_session(service,network_event,cancelled) as session:
             if refs:
