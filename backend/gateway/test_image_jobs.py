@@ -55,6 +55,29 @@ class ImageTaskTest(unittest.TestCase):
         self.jobs.queue.join()
         self.temp.cleanup()
 
+    def test_first_image_center_crop_preserves_original_and_material_binding(self):
+        out=io.BytesIO()
+        im=Image.new("RGB",(300,200),"blue")
+        im.paste("red",(0,0,10,200))
+        im.paste("green",(290,0,300,200))
+        im.save(out,"PNG")
+        raw=out.getvalue()
+        source={**self.request,"size":"1024x672","strata_resolution_mode":"first","strata_resolution_long_edge":1024,
+                "strata_reference_assets":[{"name":"pose.png","material_prompt":"pose: sitting",
+                "data_url":"data:image/png;base64,"+base64.b64encode(raw).decode()}]}
+        draft=self.jobs.submit({"action":"draft","request":source})
+        saved=draft["request"]["strata_reference_assets"][0]
+        self.assertEqual(saved["material_prompt"],"pose: sitting")
+        self.assertEqual(self.jobs.reference_bytes(saved["id"])[0],raw)
+        self.jobs.submit({"action":"activate","id":draft["id"]})
+        self.jobs.queue.join()
+        self.assertEqual(self.jobs.listing(draft["id"])["state"],"success")
+        sent=self.calls[-1][1]["strata_reference_images"][0]
+        with Image.open(io.BytesIO(base64.b64decode(sent.split(",",1)[1]))) as cropped:
+            self.assertEqual(cropped.size,(1024,672))
+            self.assertGreater(cropped.getpixel((512,336))[2],200)
+        self.assertEqual(self.jobs.reference_bytes(saved["id"])[0],raw)
+
     def test_deleted_image_remains_successful_history(self):
         created=self.jobs.submit({"request":self.request})
         self.jobs.queue.join()

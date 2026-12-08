@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     from . import image_providers as providers
@@ -41,7 +41,7 @@ MAX_PENDING = 80
 FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_prompt", "extra_prompt",
                    "size", "steps", "seed", "strata_upscale", "strata_image_profile",
                    "strata_reference_mode", "strata_reference_assets", "response_format",
-                   "strata_lora_id", "strata_denoise_strength", "strata_auto_retry", "strata_retry_timeout"))
+                   "strata_lora_id", "strata_denoise_strength", "strata_auto_retry", "strata_retry_timeout", "strata_timeout_seconds", "strata_resolution_mode", "strata_resolution_long_edge"))
 
 
 LOG = logging.getLogger("mikuchin.image-jobs")
@@ -346,6 +346,15 @@ class ImageJobStore:
         if not isinstance(profile,str) or len(profile) > 64:
             raise ValueError("invalid image profile")
         result["strata_image_profile"] = profile
+        resolution_mode=result.get("strata_resolution_mode")
+        if resolution_mode is not None and resolution_mode not in ("fixed","first"):
+            raise ValueError("invalid image resolution mode")
+        edge=result.get("strata_resolution_long_edge")
+        if edge is not None and (type(edge) is not int or edge not in (672,800,1024,1248,1536)):
+            raise ValueError("invalid reference long edge")
+        timeout=result.get("strata_timeout_seconds")
+        if timeout is not None and (type(timeout) is not int or not 30<=timeout<=1200):
+            raise ValueError("API timeout must be between 30 and 1200 seconds")
         retries = result.get("strata_auto_retry", 0)
         if type(retries) is not int or retries not in (0,3,5,10,20):
             raise ValueError("invalid auto retry count")
@@ -386,7 +395,10 @@ class ImageJobStore:
             ident = item.get("id")
             if ident is not None: self.reference_bytes(ident)
             else: ident=self._store_ref(item.get("data_url"))
-            saved.append({"id":ident,"name":name[:120]})
+            material_prompt=item.get("material_prompt","")
+            if not isinstance(material_prompt,str) or len(material_prompt)>3000:
+                raise ValueError("invalid material prompt")
+            saved.append({"id":ident,"name":name[:120],**({"material_prompt":material_prompt} if material_prompt else {})})
         result["strata_reference_assets"]=saved
         if len(json.dumps(result,ensure_ascii=False)) > 44_000:
             raise ValueError("image request too large")
@@ -402,7 +414,7 @@ class ImageJobStore:
         if not service.get("api_key"):
             raise ValueError("image provider API key not configured")
         w,h=map(int,request["size"].split("x"))
-        if not providers.allowed_image_size(service["sizes"],w,h):
+        if not providers.allowed_image_size("unified" if request.get("strata_resolution_mode") in ("fixed","first") else service["sizes"],w,h):
             raise ValueError("resolution is unavailable for the selected API model")
         if request["strata_reference_assets"] and service["reference_mode"] == "none":
             raise ValueError("this image API does not accept reference images")
@@ -886,8 +898,16 @@ class ImageJobStore:
             try:
                 if self.cancelled(ident): return
                 refs=[]
-                for item in request.get("strata_reference_assets",[]):
+                for index,item in enumerate(request.get("strata_reference_assets",[])):
                     raw,mime=self.reference_bytes(item["id"])
+                    if index==0 and request.get("strata_resolution_mode")=="first":
+                        # Crop only a temporary inference copy, preserving the original draft asset.
+                        w,h=map(int,request["size"].split("x"))
+                        with Image.open(io.BytesIO(raw)) as im:
+                            cropped=ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"),(w,h),method=Image.Resampling.LANCZOS,centering=(.5,.5))
+                            out=io.BytesIO()
+                            cropped.save(out,"JPEG",quality=94)
+                            raw,mime=out.getvalue(),"image/jpeg"
                     refs.append("data:"+mime+";base64,"+base64.b64encode(raw).decode("ascii"))
                 payload={key:val for key,val in request.items() if key not in ("strata_reference_assets","strata_auto_retry","strata_retry_timeout","extra_prompt")}
                 payload["strata_reference_images"]=refs

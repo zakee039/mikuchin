@@ -80,6 +80,7 @@ class VideoJobs:
         with self._db() as con:
             con.execute("CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, created REAL, updated REAL, status TEXT, next_at REAL, data TEXT)")
             con.execute("CREATE INDEX IF NOT EXISTS video_due ON jobs(status,next_at)")
+            con.execute("CREATE TABLE IF NOT EXISTS draft_payloads(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
             # Crash during POST has an ambiguous outcome; never resubmit.
             for row in con.execute("SELECT * FROM jobs WHERE status='submitting'").fetchall():
                 job = self._decode(row)
@@ -117,7 +118,7 @@ class VideoJobs:
 
     @staticmethod
     def _public_service(s):
-        return {k:v for k,v in s.items() if k not in ("api_key","revision")} | {"has_key":bool(s.get("api_key"))}
+        return {k:v for k,v in s.items() if k not in ("api_key","revision")} | {"models":image_providers.service_models(s) if s else [],"has_key":bool(s.get("api_key"))}
 
     def service(self):
         with self.lock:
@@ -157,7 +158,8 @@ class VideoJobs:
                 raise ValueError("At most 30 video services")
             if prev and self._in_use(con,prev["revision"]):
                 raise ValueError("Complete or remove recoverable tasks before editing this service")
-            s=self._connection(request,prev)|{"id":ident or uuid.uuid4().hex,"name":_text(request.get("name"),80,"service name"),"model":_text(request.get("model"),120,"model"),"revision":uuid.uuid4().hex}
+            models=image_providers.validate_models(request)
+            s=self._connection(request,prev)|{"id":ident or uuid.uuid4().hex,"name":_text(request.get("name"),80,"service name"),"model":models[0],"models":models,"revision":uuid.uuid4().hex}
             _atomic_json(self.config,{"services":[x for x in entries if x.get("id")!=s["id"]]+[s]})
             return self._public_service(s)
 
@@ -225,7 +227,7 @@ class VideoJobs:
 
     @staticmethod
     def _public(job):
-        return {k:v for k,v in job.items() if k not in ("revision","next_at","attempts","fingerprint","download_expected","download_ready","events","record_hidden")}
+        return {k:v for k,v in job.items() if k not in ("revision","next_at","attempts","fingerprint","download_expected","download_ready","events","record_hidden","draft_payload")}
 
     def listing(self, completed=False):
         with self._db() as con:
@@ -235,9 +237,9 @@ class VideoJobs:
                 job=self._decode(row)
                 if not completed and job.get("record_hidden"):
                     continue
+                if not completed and len(out)>=100 and job["status"] not in ACTIVE|{"draft"}:
+                    continue
                 out.append(self._public(job))
-                if not completed and len(out)>=100:
-                    break
             return out
 
     def detail(self, ident):
@@ -252,7 +254,13 @@ class VideoJobs:
                 events=[{"at":job["created_at"],"message":"历史任务已创建（旧版未记录详细日志）"},{"at":job["updated_at"],"message":"最后保存状态："+job["status"]}]
                 if job.get("error"):
                     events.append({"at":job["updated_at"],"message":job["error"]})
-            return self._public(job)|{"events":events}
+            result=self._public(job)|{"events":events}
+            if job["status"]=="draft" or job.get("batch_draft"):
+                payload=con.execute("SELECT data FROM draft_payloads WHERE id=?",(ident,)).fetchone()
+                if not payload:
+                    raise ValueError("Draft data missing")
+                result["draft_payload"]=json.loads(payload["data"])
+            return result
 
     def _ref(self, raw, size):
         if raw is None:
@@ -271,7 +279,7 @@ class VideoJobs:
                     raise ValueError("Unsupported reference image")
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 # Preserve the frame's composition and aspect ratio.
-                if im.size!=size:
+                if size is not None and im.size!=size:
                     raise ValueError("Frame dimensions must match selected video resolution")
                 out = io.BytesIO()
                 im.save(out,"JPEG",quality=92)
@@ -279,7 +287,173 @@ class VideoJobs:
         except (OSError, Image.DecompressionBombError) as exc:
             raise ValueError("Invalid reference image") from exc
 
-    def submit(self, req):
+    def save_draft(self,req):
+        ident=validate_id(req.get("id"))
+        payload=req.get("draft")
+        if not isinstance(payload,dict):
+            raise ValueError("Invalid draft")
+        allowed={"service_id","model","mode","prompt","sound","music","audio","seconds","resolution_mode","fixed_width","fixed_height","width","height","region_long","region_which","size","refs"}
+        if set(payload)-allowed:
+            raise ValueError("Invalid draft fields")
+        for key,limit in (("prompt",6000),("sound",1000),("service_id",120),("model",120),("seconds",12),("fixed_width",12),("fixed_height",12),("width",12),("height",12),("size",20)):
+            if not isinstance(payload.get(key),str) or len(payload[key])>limit:
+                raise ValueError("Invalid draft "+key)
+        if payload.get("mode") not in ("text","frames","r2v") or payload.get("resolution_mode") not in ("fixed","custom","region"):
+            raise ValueError("Invalid draft mode")
+        if type(payload.get("audio")) is not bool or type(payload.get("music")) is not bool:
+            raise ValueError("Invalid draft audio")
+        if payload.get("region_long") not in (672,800,1024,1248,1536):
+            raise ValueError("Invalid draft long edge")
+        refs=payload.get("refs")
+        keys={"first","last",*(f"r{i}" for i in range(1,10))}
+        if not isinstance(refs,list) or len(refs)>11:
+            raise ValueError("Invalid draft references")
+        seen=set()
+        for item in refs:
+            if not isinstance(item,dict) or item.get("key") not in keys or item["key"] in seen:
+                raise ValueError("Invalid draft reference slot")
+            seen.add(item["key"])
+            if not isinstance(item.get("raw"),str) or len(item["raw"])>750000:
+                raise ValueError("Invalid draft reference data")
+            # Validate reference data before saving; never perform provider I/O.
+            self._ref(item["raw"],None)
+            for k in ("cx","cy","zoom"):
+                if type(item.get(k)) not in (int,float) or not 0<=item[k]<=5:
+                    raise ValueError("Invalid draft crop")
+            intent=item.get("intent")
+            if not isinstance(intent,dict) or set(intent)!={"x","y","w","h"} or any(type(v) not in (int,float) or not 0<=v<=1 for v in intent.values()):
+                raise ValueError("Invalid draft crop rectangle")
+            if type(item.get("chosen")) is not bool:
+                raise ValueError("Invalid draft crop state")
+        if sum(len(x["raw"]) for x in refs)>7_000_000:
+            raise ValueError("Draft references too large")
+        if payload.get("region_which") is not None and payload["region_which"] not in seen:
+            raise ValueError("Invalid draft crop source")
+        now=time.time()
+        with self._db() as con:
+            row=con.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone()
+            old=self._decode(row) if row else None
+            if old and old["status"]!="draft":
+                raise ValueError("Task is no longer a draft")
+            if not old and con.execute("SELECT count(*) FROM jobs WHERE status='draft'").fetchone()[0]>=100:
+                raise ValueError("At most 100 video drafts")
+            job={"id":ident,"status":"draft","created_at":old["created_at"] if old else now,"updated_at":now,
+                 "prompt":payload["prompt"],"model":payload["model"],"service_id":payload["service_id"],
+                 "seconds":payload["seconds"],"size":payload["size"] or "未确定","audio":payload["audio"],
+                 "has_reference":"first" in seen,"has_last_frame":"last" in seen,
+                 "ref_count":sum(k.startswith("r") for k in seen),"error":"",
+                 "events":old.get("events",[]) if old else [{"at":now,"message":"草稿已保存（未提交供应商）"}]}
+            con.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,status=excluded.status,next_at=excluded.next_at,data=excluded.data",
+                        (ident,job["created_at"],now,"draft",0,json.dumps(job,ensure_ascii=False)))
+            con.execute("INSERT INTO draft_payloads VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",(ident,json.dumps(payload,ensure_ascii=False)))
+        return self._public(job)
+
+    def queue_drafts(self, ids):
+        """Reserve saved drafts atomically; prepare and submit in the durable worker."""
+        if not isinstance(ids,list) or len(ids)>100 or any(not isinstance(x,str) or not ID.fullmatch(x) for x in ids):
+            raise ValueError("Invalid draft selection")
+        wanted=set(ids)
+        with self._db() as con:
+            rows=[r for r in con.execute("SELECT * FROM jobs WHERE status='draft' ORDER BY created,id") if r["id"] in wanted]
+            active_count=con.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','submitting','polling','downloading')").fetchone()[0]
+            if active_count+len(rows)>120:
+                raise ValueError("视频队列过长，请先等待部分任务结束")
+            ids=[]
+            for row in rows:
+                job=self._decode(row)
+                svc=self._service(job.get("service_id")) if job.get("service_id") else {}
+                self._update(con,job,"queued",batch_draft=True,revision=svc.get("revision",""),
+                             next_at=time.time(),error="",remote_id=None,progress=None)
+                self._event(job,"草稿加入顺序提交队列；尚未发送供应商")
+                self._update(con,job)
+                ids.append(job["id"])
+        if ids:self.wake.set()
+        return {"queued":len(ids),"ids":ids}
+
+    @staticmethod
+    def _draft_size(d):
+        def align(v):return max(32,int(float(v)/32+.5)*32)
+        mode=d["resolution_mode"]
+        if mode=="region":
+            item=next((x for x in d["refs"] if x["key"]==d["region_which"] and x["chosen"]),None)
+            if not item:raise ValueError("未完成有效框选")
+            with Image.open(io.BytesIO(base64.b64decode(item["raw"].split(",",1)[1]))) as im:
+                iw,ih=ImageOps.exif_transpose(im).size
+            r=item["intent"];rw,rh=r["w"]*iw,r["h"]*ih
+            if rw<=0 or rh<=0:raise ValueError("无效裁剪框")
+            edge=d["region_long"]
+            w,h=(edge,align(edge*rh/rw)) if rw>=rh else (align(edge*rw/rh),edge)
+        else:
+            prefix="fixed_" if mode=="fixed" else ""
+            x,y=float(d[prefix+"width"]),float(d[prefix+"height"])
+            if not 0<x<=4096 or not 0<y<=4096:raise ValueError("无效视频分辨率")
+            w,h=align(x),align(y)
+        if mode=="region" and re.fullmatch(r"\d{2,4}x\d{2,4}",d["size"]):
+            saved=tuple(map(int,d["size"].split("x")))
+            if max(saved)==d["region_long"] and all(n>=32 and n%32==0 for n in saved) and abs(saved[0]-w)<=32 and abs(saved[1]-h)<=32:
+                w,h=saved
+        if max(w,h)>4096 or w*h>9_000_000:raise ValueError("视频分辨率超出限制")
+        return w,h
+
+    @staticmethod
+    def _draft_image(item,size,region=False,full=False):
+        with Image.open(io.BytesIO(base64.b64decode(item["raw"].split(",",1)[1]))) as source:
+            im=ImageOps.exif_transpose(source).convert("RGB")
+            iw,ih=im.size;w,h=size;ratio=w/h
+            if full:crop=im
+            else:
+                if region:
+                    r=item["intent"];cx=(r["x"]+r["w"]/2)*iw;cy=(r["y"]+r["h"]/2)*ih
+                    cw=min(r["w"]*iw,r["h"]*ih*ratio,2*min(cx,iw-cx),2*min(cy,ih-cy)*ratio)
+                    ch=cw/ratio
+                else:
+                    cw=min(iw,ih*ratio)/max(1,item["zoom"]);ch=cw/ratio
+                    cx=max(cw/2,min(iw-cw/2,item["cx"]*iw));cy=max(ch/2,min(ih-ch/2,item["cy"]*ih))
+                if cw<=0 or ch<=0:raise ValueError("无效裁剪范围")
+                bounds=(cx-cw/2,cy-ch/2,cx+cw/2,cy+ch/2)
+                target=(max(1,round(cw)),max(1,round(ch))) if region and item["key"].startswith("r") else (w,h)
+                crop=im.resize(target,Image.Resampling.LANCZOS,box=bounds)
+            if item["key"].startswith("r"):crop.thumbnail((2048,2048),Image.Resampling.LANCZOS)
+            for quality in (94,82,68,55):
+                out=io.BytesIO();crop.save(out,"JPEG",quality=quality)
+                raw="data:image/jpeg;base64,"+base64.b64encode(out.getvalue()).decode("ascii")
+                if len(raw)<=(750000 if item["key"].startswith("r") else 3500000):return raw
+            raise ValueError("裁剪后的参考图文件过大")
+
+    def _prepare_batch_draft(self,job):
+        with self._db() as con:
+            row=con.execute("SELECT data FROM draft_payloads WHERE id=?",(job["id"],)).fetchone()
+        if not row:raise ValueError("草稿数据丢失")
+        d=json.loads(row["data"])
+        if not d["prompt"].strip():raise ValueError("草稿缺少画面描述")
+        if not job.get("revision") or self._service(d["service_id"]).get("revision")!=job["revision"]:
+            raise ValueError("草稿的视频服务不可用或配置已改变")
+        size=self._draft_size(d)
+        audio=d["audio"];sound=d["sound"].strip()
+        if audio and not d["music"]:
+            sound="\n".join(filter(None,(sound,"Natural scene-appropriate sound only; no background music.\nnon_diegetic_music: N/A")))
+        prompt=d["prompt"].strip()+("\n\nAudio: "+sound if audio and sound else "")
+        payload={"request_id":job["id"],"draft_id":job["id"],"service_id":d["service_id"],"model":d["model"],
+                 "prompt":prompt,"audio":audio,"seconds":int(d["seconds"]),"size":f"{size[0]}x{size[1]}",
+                 "editor":{"prompt":d["prompt"].strip(),"sound":d["sound"].strip(),"music":d["music"]}}
+        refs=d["refs"];mode=d["mode"]
+        if mode=="frames":
+            frames=[x for x in refs if x["key"] in ("first","last")]
+            if not frames:raise ValueError("首尾帧草稿缺少参考帧")
+            if d["resolution_mode"]=="region" and d["region_which"] not in [x["key"] for x in frames]:raise ValueError("首尾帧尚未框选")
+            for item in frames:
+                payload["first_frame" if item["key"]=="first" else "last_frame"]=self._draft_image(item,size,region=d["resolution_mode"]=="region" and d["region_which"]==item["key"])
+        elif mode=="r2v":
+            frames=[x for x in refs if x["key"].startswith("r")]
+            if not frames:raise ValueError("多图参考草稿缺少参考图")
+            if d["resolution_mode"]=="region" and d["region_which"]!=frames[0]["key"]:raise ValueError("多图参考首图尚未框选")
+            payload["ref_images"]=[self._draft_image(x,size,region=d["resolution_mode"]=="region" and i==0,
+                                  full=not(d["resolution_mode"]=="region" and i==0)) for i,x in enumerate(frames)]
+            payload["ref_image_size"]="match"
+        elif d["resolution_mode"]=="region":raise ValueError("文生视频不能使用框选模式")
+        self.submit(payload,_batch=True)
+
+    def submit(self, req, *, _batch=False):
         ident = validate_id(req.get("request_id"))
         prompt = _text(req.get("prompt"), 6000, "prompt")
         audio = req.get("audio", True)
@@ -299,36 +473,72 @@ class VideoJobs:
             raise ValueError("Invalid frame")
         if sum(len(x or "") for x in (first,last)) > 7_000_000:
             raise ValueError("Combined frame payload too large")
+        raw_refs=req.get("ref_images",[])
+        if not isinstance(raw_refs,list) or len(raw_refs)>9 or any(not isinstance(x,str) for x in raw_refs):
+            raise ValueError("R2V requires at most 9 reference images")
+        if raw_refs and (first is not None or last is not None):
+            raise ValueError("R2V references and first/last frames are mutually exclusive")
+        if sum(map(len,raw_refs))>7_000_000:
+            raise ValueError("Combined reference payload too large")
+        ref_size=req.get("ref_image_size","match")
+        if ref_size not in ("match","max"):
+            raise ValueError("Invalid reference image size strategy")
+        refs=[self._ref(x,None) for x in raw_refs]
         ref, tail = self._ref(first,(w,h)), self._ref(last,(w,h))
-        fingerprint = hashlib.sha256(json.dumps([prompt,seconds,size,req.get("service_id"),hashlib.sha256(ref or b"").hexdigest(),hashlib.sha256(tail or b"").hexdigest()]+([] if audio else [False]),ensure_ascii=False).encode()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps([prompt,seconds,size,req.get("service_id"),hashlib.sha256(ref or b"").hexdigest(),hashlib.sha256(tail or b"").hexdigest()]+([] if audio else [False])+([req["model"]] if "model" in req else [])+([ref_size,[hashlib.sha256(r).hexdigest() for r in refs]] if refs else []),ensure_ascii=False).encode()).hexdigest()
         with self._db() as con:
             old = con.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone()
+            old_draft=None
+            if _batch and not old:raise ValueError("Scheduled draft missing")
             if old:
                 job = self._decode(old)
-                if job["fingerprint"] != fingerprint:
+                if job["status"]=="draft" or (_batch and job["status"]=="queued" and job.get("batch_draft")):
+                    if req.get("draft_id")!=ident:
+                        raise ValueError("Explicit draft activation required")
+                    old_draft=job
+                elif job.get("batch_draft"):
+                    raise ValueError("草稿已加入顺序队列")
+                elif job["fingerprint"] != fingerprint:
                     raise ValueError("Request ID was already used for a different task")
-                return self._public(job)
+                else:
+                    return self._public(job)
             s = self._service(req.get("service_id"))
             if not s.get("api_key"):
                 raise ValueError("请先配置视频 API 服务")
-            if con.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','submitting','polling','downloading')").fetchone()[0] >= 20:
+            selected_model=req.get("model",s["model"])
+            if selected_model not in image_providers.service_models(s):
+                raise ValueError("Selected video model is not configured for this service")
+            r2v=selected_model in ("minimax-h3-r2v","minimax-h3-r2v-base")
+            if bool(refs)!=r2v:
+                raise ValueError("R2V model requires 1–9 references; use a frame model for other modes")
+            if not _batch and con.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','submitting','polling','downloading')").fetchone()[0] >= 20:
                 raise ValueError("At most 20 active video tasks")
             if ref:
                 (self.root / (ident+".jpg")).write_bytes(ref)
             if tail:
                 (self.root / (ident+"-last.jpg")).write_bytes(tail)
+            for index,data in enumerate(refs,1):
+                (self.root/(ident+f"-ref-{index}.jpg")).write_bytes(data)
             now = time.time()
             job = {"id":ident,"prompt":prompt,"seconds":seconds,"size":size,"audio":audio,"has_reference":bool(ref),"has_last_frame":bool(tail),
-                   "status":"queued","remote_id":None,"progress":None,"error":"","model":s["model"],
+                   "status":"queued","remote_id":None,"progress":None,"error":"","model":selected_model,
                    "service_id":s["id"],"revision":s["revision"],"created_at":now,"updated_at":now,"next_at":now,
                    "attempts":0,"fingerprint":fingerprint}
+            if refs:
+                job.update(ref_count=len(refs),ref_image_size=ref_size)
             editor=req.get("editor")
             if isinstance(editor,dict):
                 ep,es,em=editor.get("prompt"),editor.get("sound"),editor.get("music")
                 if isinstance(ep,str) and len(ep)<=6000 and isinstance(es,str) and len(es)<=1000 and type(em) is bool:
                     job["editor"]={"prompt":ep,"sound":es,"music":em}
+            if old_draft:
+                job["created_at"]=old_draft["created_at"]
+                job["events"]=old_draft.get("events",[])
             self._event(job,"任务已保存，等待执行",now)
-            con.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?)",(ident,now,now,"queued",now,json.dumps(job,ensure_ascii=False)))
+            con.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,status=excluded.status,next_at=excluded.next_at,data=excluded.data",
+                        (ident,job["created_at"],now,"queued",now,json.dumps(job,ensure_ascii=False)))
+            if old_draft:
+                con.execute("DELETE FROM draft_payloads WHERE id=?",(ident,))
         self.wake.set()
         return self._public(job)
 
@@ -344,10 +554,11 @@ class VideoJobs:
                 self._update(con,job,record_hidden=True)
                 return {"deleted":True,"preserved_media":True}
             if action in ("delete","delete_record"):
-                if job["status"] not in TERMINAL:
+                if job["status"] not in TERMINAL and job["status"]!="draft":
                     raise ValueError("Cannot delete active video task")
                 con.execute("DELETE FROM jobs WHERE id=?",(ident,))
-                for ext in (".jpg","-last.jpg",".mp4",".part"):
+                con.execute("DELETE FROM draft_payloads WHERE id=?",(ident,))
+                for ext in (".jpg","-last.jpg",".mp4",".part",*(f"-ref-{i}.jpg" for i in range(1,10))):
                     (self.root/(ident+ext)).unlink(missing_ok=True)
                 return {"deleted":True}
             if action == "resume" and job["status"] in ("poll_failed","download_failed") and job["remote_id"]:
@@ -359,16 +570,21 @@ class VideoJobs:
         self.wake.set()
         return self._public(job)
 
-    def media(self, ident, reference=False, last=False):
+    def media(self, ident, reference=False, last=False, ref_index=None):
         ident = validate_id(ident)
         with self._db() as con:
             row = con.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone()
             if not row:
                 raise ValueError("Video task not found")
             job = self._decode(row)
-            if not (job.get("has_last_frame") if last else job["has_reference"] if reference else job["status"]=="completed"):
-                raise ValueError("Video resource not available")
-            path = self.root/(ident+("-last.jpg" if last else ".jpg" if reference else ".mp4"))
+            if ref_index is not None:
+                if type(ref_index) is not int or not 1<=ref_index<=job.get("ref_count",0):
+                    raise ValueError("Video reference not available")
+                path=self.root/(ident+f"-ref-{ref_index}.jpg")
+            else:
+                if not (job.get("has_last_frame") if last else job["has_reference"] if reference else job["status"]=="completed"):
+                    raise ValueError("Video resource not available")
+                path = self.root/(ident+("-last.jpg" if last else ".jpg" if reference else ".mp4"))
             if not path.is_file() or path.is_symlink():
                 raise ValueError("Video resource not found")
             return path
@@ -404,17 +620,30 @@ class VideoJobs:
             # submissions locally so a slow request cannot delay completed downloads.
             row = con.execute("SELECT * FROM jobs WHERE status IN ('polling','downloading') AND next_at<=? ORDER BY CASE status WHEN 'downloading' THEN 0 ELSE 1 END,next_at,created LIMIT 1",(time.time(),)).fetchone()
             if row is None and not con.execute("SELECT 1 FROM jobs WHERE status IN ('submitting','polling','downloading') LIMIT 1").fetchone():
-                row=con.execute("SELECT * FROM jobs WHERE status='queued' AND next_at<=? ORDER BY created LIMIT 1",(time.time(),)).fetchone()
+                row=con.execute("SELECT * FROM jobs WHERE status='queued' AND next_at<=? ORDER BY created,id LIMIT 1",(time.time(),)).fetchone()
             if not row:
                 return
             job = self._decode(row)
-            svc = self._service(revision=job["revision"])
-            if svc.get("revision") != job["revision"]:
+            prepare=job if job.get("batch_draft") else None
+            svc = self._service(revision=job["revision"]) if job["revision"] else {}
+            if not prepare and svc.get("revision") != job["revision"]:
                 self._update(con,job,"failed",error="Video service changed")
                 return
             state = job["status"]
-            if state == "queued":
+            if state == "queued" and not prepare:
                 self._update(con,job,"submitting")
+        if prepare:
+            try:
+                self._prepare_batch_draft(prepare)
+            except Exception as exc:
+                with self._db() as con:
+                    row=con.execute("SELECT * FROM jobs WHERE id=?",(prepare["id"],)).fetchone()
+                    if row:
+                        current=self._decode(row)
+                        if current["status"]=="queued" and current.get("batch_draft"):
+                            self._update(con,current,"failed",error="草稿准备失败（"+type(exc).__name__+"）：请检查提示词、分辨率、参考图及服务设置；已跳过，继续后续任务。")
+                LOG.warning("Video draft preparation failed: %s",type(exc).__name__)
+            return
         try:
             with image_providers._session(svc) as session:
                 if state == "queued":
@@ -443,9 +672,16 @@ class VideoJobs:
 
     def _submit_remote(self, session, svc, job):
         url=svc["base_url"].rstrip("/")+"/videos"
-        params={"model":svc["model"],"prompt":job["prompt"],"seconds":job["seconds"],"size":job["size"],"audio":job.get("audio", True)}
+        params={"model":job["model"],"prompt":job["prompt"],"seconds":job["seconds"],"size":job["size"],"audio":job.get("audio", True)}
         kwargs={"json":params}
-        if job["has_reference"] or job.get("has_last_frame"):
+        if job.get("ref_count"):
+            params["ref_image_size"]=job.get("ref_image_size","match")
+            # Repeated multipart ref_images parts retain reference order.
+            fields=[(k,(None,str(v).lower() if type(v) is bool else str(v))) for k,v in params.items()]
+            for i in range(1,job["ref_count"]+1):
+                fields.append(("ref_images",(f"reference-{i}.jpg",(self.root/(job["id"]+f"-ref-{i}.jpg")).read_bytes(),"image/jpeg")))
+            kwargs={"files":fields}
+        elif job["has_reference"] or job.get("has_last_frame"):
             fields={k:(None,str(v).lower() if type(v) is bool else str(v)) for k,v in params.items()}
             if job["has_reference"]:
                 fields["first_frame"]=("first.jpg",(self.root/(job["id"]+".jpg")).read_bytes(),"image/jpeg")

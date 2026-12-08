@@ -8,6 +8,17 @@
   let busy = false;
   let discovering = false;
   let discoverySeq = 0;
+  const splitModelIds=value=>[...new Set(value.split(/[,，\n]/).map(x=>x.trim()).filter(Boolean))];
+  const modelsOf=item=>item?.models?.length?item.models:[item?.model].filter(Boolean);
+  function syncModelPicker(){
+    const picker=get("mk-api-model-list"),ids=splitModelIds(get("mk-api-model").value);
+    if(!picker.hidden){
+      for(const id of ids)if(![...picker.options].some(o=>o.value===id))picker.add(new Option(id,id));
+      for(const opt of picker.options)opt.selected=ids.includes(opt.value);
+      picker.dispatchEvent(new Event("mikuchin-select-sync"));
+    }
+  }
+  get("mk-api-model").addEventListener("change",syncModelPicker);
 
   const request = async (body = null) => {
     const opts = {headers: headers(!!body), cache:"no-store"};
@@ -43,7 +54,7 @@
       name.textContent = item.name;
       const meta = document.createElement("span");
       meta.className = "muted small";
-      meta.textContent = item.model + (item.proxy ? " · 代理" : " · 直连") +
+      meta.textContent = modelsOf(item).join(" · ") + (item.proxy ? " · 代理" : " · 直连") +
         " · 并发 " + (item.concurrency || 1) +
         " · 连接 " + (item.connect_timeout_seconds || 30) + "s" +
         " / 读取 " + (item.timeout_seconds || 300) + "s" +
@@ -82,7 +93,7 @@
     get("mk-api-title").textContent = item ? "编辑 API 服务" : "添加 API 服务";
     get("mk-api-name").value = item?.name || "";
     get("mk-api-url").value = item?.base_url || "";
-    get("mk-api-model").value = item?.model || "";
+    get("mk-api-model").value = modelsOf(item).join(", ");
     get("mk-api-key").value = "";
     get("mk-api-key").required = !item?.has_key;
     get("mk-api-key").placeholder = item?.has_key ? "留空则保留原密钥" : "输入 API Key";
@@ -94,7 +105,6 @@
     get("mk-api-steps").checked = !!item?.steps;
     get("mk-api-chat-confirm").checked = item?.chat_confirm_each_call === true;
     get("mk-api-async").checked = item?.supports_async === true;
-    get("mk-api-sizes").value = item?.sizes || "standard";
     get("mk-api-quality").value = item?.quality || "medium";
     get("mk-api-output-format").value = item?.output_format || "jpeg";
     get("mk-api-upload-mode").value = item?.upload_mode || "chunked";
@@ -137,7 +147,7 @@
     get(id).addEventListener("input", resetDiscovery);
   }
   get("mk-api-model-list").addEventListener("change", e => {
-    if (e.target.value) get("mk-api-model").value = e.target.value;
+    get("mk-api-model").value = [...e.target.selectedOptions].map(o=>o.value).join(", ");
   });
   get("mk-api-discover").addEventListener("click", async () => {
     if (discovering || busy) return;
@@ -175,7 +185,7 @@
         status.hidden = false;
         return;
       }
-      picker.add(new Option("选择探测到的模型…", ""));
+
       for (const [likely, heading] of [[true,"可能支持生图"],[false,"其他模型（未验证生图能力）"]]) {
         const group = document.createElement("optgroup");
         group.label = heading;
@@ -187,10 +197,8 @@
         if (group.children.length) picker.append(group);
       }
       picker.hidden = false;
-      picker.value = "";
-      const existing = get("mk-api-model").value;
-      if (existing && matches.some(m => m.id === existing)) picker.value = existing;
-      status.textContent = "找到 " + answer.total + " 个模型，仅按名称初筛；请确认支持生图" +
+      syncModelPicker();
+      status.textContent = "找到 " + answer.total + " 个模型，点击勾选多个模型；请确认支持生图" +
         (answer.truncated ? "（列表已截断）" : "");
       status.hidden = false;
     } catch (err) {
@@ -225,7 +233,8 @@
     const service = {
       id: editing, name: get("mk-api-name").value.trim(),
       base_url: get("mk-api-url").value.trim(),
-      model: get("mk-api-model").value.trim(),
+      models: splitModelIds(get("mk-api-model").value),
+      model: splitModelIds(get("mk-api-model").value)[0] || "",
       api_key: get("mk-api-key").value,
       proxy: get("mk-api-proxy").checked,
       proxy_url: get("mk-api-proxy-url").value.trim(),
@@ -234,7 +243,6 @@
       seed: get("mk-api-seed").checked, steps: get("mk-api-steps").checked,
       chat_confirm_each_call: get("mk-api-chat-confirm").checked,
       supports_async: get("mk-api-async").checked,
-      sizes: get("mk-api-sizes").value,
       quality: get("mk-api-quality").value,
       output_format: get("mk-api-output-format").value,
       upload_mode: get("mk-api-upload-mode").value,

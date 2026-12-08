@@ -7,7 +7,7 @@
 <link rel="icon" href="web/mikuchin-logo.svg?v=1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
-<link rel="stylesheet" href="web/app.css?v=20261208-video-task-cards">
+<link rel="stylesheet" href="web/app.css?v=20261208-video-batch">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
 <link rel="stylesheet" href="web/image-api.css?v=20261207-reference-viewer">
 <link rel="stylesheet" href="web/gallery.css?v=20261208-video-tabs">
@@ -261,43 +261,39 @@
         </div>
         <p class="img-adapt-note muted small" id="img-adapt-note" hidden></p>
         <button type="button" class="st-btn st-btn--secondary img-adapt-btn" id="img-adapt" hidden>适配当前模型</button>
-        <div class="img-row img-row--primary">
+        <div class="img-row img-unified-parameters">
           <label class="st-field img-model-field">生图服务
-            <select class="st-input" id="img-model" aria-label="Image generation model">
-              <option value="default">当前默认模型</option></select></label>
-          <label class="st-field img-lora-field">LoRA
-            <select class="st-input" id="img-lora" aria-label="Image LoRA">
-              <option value="none">无</option></select></label>
-          <label class="st-field img-width-field">宽
-            <select class="st-input" id="img-width">
-              <option value="384">384</option><option value="512">512</option>
-              <option value="768" selected>768</option><option value="1024">1024</option></select></label>
-          <label class="st-field img-height-field">高
-            <select class="st-input" id="img-height">
-              <option value="384">384</option><option value="512">512</option>
-              <option value="768" selected>768</option><option value="1024">1024</option></select></label>
-          <label class="st-field img-standard-field" hidden>分辨率（宽 × 高）
-            <select class="st-input" id="img-standard-size"></select></label>
-          <label class="st-field img-custom-field" hidden>宽（16 的倍数）
-            <input class="st-input" id="img-custom-width" type="number" min="256" max="4096" step="16" value="1024"></label>
-          <label class="st-field img-custom-field" hidden>高（16 的倍数）
-            <input class="st-input" id="img-custom-height" type="number" min="256" max="4096" step="16" value="1024"></label>
+            <select class="st-input" id="img-service" aria-label="生图服务"><option value="">正在读取服务…</option></select></label>
+          <label class="st-field img-model-field">选择模型
+            <select class="st-input" id="img-model" aria-label="Image generation model"><option value="default">当前默认模型</option></select></label>
+          <label class="st-field img-dimension-field">超时（秒）
+            <input class="st-input" id="img-timeout-seconds" type="number" min="30" max="1200" step="1" value="300"></label>
+          <label class="st-field img-dimension-field img-upscale-local-field">超分
+            <select class="st-input" id="img-upscale"><option value="off" selected>关闭</option><option value="4x">4×</option></select></label>
+          <label class="st-field">分辨率模式
+            <select class="st-input" id="img-resolution-mode"><option value="fixed">固定</option><option value="first">首图</option></select></label>
+          <div class="st-field img-dimension-field"><span>长</span>
+            <label class="img-width-field"><select class="st-input" id="img-width" aria-label="长"><option value="1024">1024</option></select></label>
+            <label class="img-standard-width-field" hidden><select id="img-standard-width" hidden></select></label>
+            <label class="img-custom-field" hidden><input id="img-custom-width" type="hidden" value="1024"></label>
+          </div>
+          <div class="st-field img-dimension-field"><span>高</span>
+            <label class="img-height-field"><select class="st-input" id="img-height" aria-label="高"><option value="1024">1024</option></select></label>
+            <label class="img-standard-height-field" hidden><select id="img-standard-height" hidden></select></label>
+            <label class="img-custom-field" hidden><input id="img-custom-height" type="hidden" value="1024"></label>
+          </div>
+          <input type="hidden" id="img-resolution-long-edge" value="1024">
           <div class="st-field img-retry-field"><span class="img-retry-heading"><label for="img-auto-retry">自动重试</label><label class="img-retry-timeout" title="超时后原请求可能已生成或计费，勾选后允许再次提交"><input type="checkbox" id="img-retry-timeout">超时也重试</label></span>
             <select class="st-input" id="img-auto-retry"><option value="0" selected>关</option><option value="3">3次</option><option value="5">5次</option><option value="10">10次</option><option value="20">20次</option></select></div>
-        </div>
-        <div class="img-row img-row--secondary">
-          <label class="st-field img-upscale-local-field">超分
-            <select class="st-input" id="img-upscale">
-              <option value="auto" selected>自动（动漫 4 倍超分）</option>
-              <option value="off">关闭</option><option value="4x">4 倍</option></select></label>
-          <label class="st-field img-upscale-api-field" hidden>本地超分
-            <span class="img-api-upscale-control"><input type="checkbox" id="img-api-upscale">启用 4 倍超分</span></label>
-          <label class="st-field img-seed-field">种子
+          <label class="st-field img-seed-field img-local-parameter">种子
             <input class="st-input" id="img-seed" type="number" min="0" step="1" placeholder="随机"></label>
-          <label class="st-field img-steps-field">步数
+          <label class="st-field img-steps-field img-local-parameter">步数
             <input class="st-input" id="img-steps" type="number" min="1" max="100" step="1" value="8" required></label>
+          <label class="st-field img-lora-field img-local-parameter">LoRA
+            <select class="st-input" id="img-lora" aria-label="Image LoRA"><option value="none">无</option></select></label>
+          <label class="img-standard-field" hidden><select id="img-standard-size" hidden aria-label="标准尺寸"></select></label>
         </div>
-        <p class="muted small" id="img-lora-hint">LoRA 仅作用于本页的 Qwen 生图；当前强度为 1.0，不影响聊天。</p>
+        <p class="muted small" id="img-resolution-hint" role="status" hidden></p>
         <div class="img-reference">
           <div class="img-reference-head"><strong>参考图</strong>
             <label class="st-btn st-btn--secondary img-ref-upload" for="img-ref-file">上传图片</label>
@@ -307,8 +303,7 @@
           <div class="img-ref-actions"><span class="muted small" id="img-ref-hint">上传参考图后，将根据当前模型选择使用方式。</span>
             <button type="button" class="st-btn st-btn--secondary" id="img-ref-convert" hidden>立即转换</button></div>
         </div>
-        <label class="st-field" for="img-extra-prompt">额外提示词
-          <textarea class="st-input img-prompt" id="img-extra-prompt" rows="2" maxlength="3000" placeholder="素材描述或额外生成要求…"></textarea></label>
+        <input type="hidden" id="img-extra-prompt" value="">
         <div class="img-actions"><div class="img-task-details" role="status" aria-live="polite">
           <div class="img-task-line"><span class="composer-hint" id="img-hint">等待生成</span>
             <span id="img-elapsed" class="img-elapsed" hidden>00:00</span></div>
@@ -354,63 +349,65 @@
   <section class="view view--video" id="view-video" role="tabpanel" aria-labelledby="tab-btn-video" hidden>
     <div class="about">
       <form class="st-card img-form" id="video-form">
-        <div class="reference-heading"><span class="card-title">生成视频</span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" id="video-pick-reference">挑选素材</button><button type="button" class="st-btn st-btn--secondary" id="video-open-settings">视频 API 设置</button></div></div>
+        <div class="reference-heading"><span class="card-title">生成视频</span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" id="video-clear">一键清空</button><button type="button" class="st-btn st-btn--secondary" id="video-pick-reference">挑选素材</button><button type="button" class="st-btn st-btn--secondary" id="video-open-settings">视频 API 设置</button></div></div>
         <label class="st-field">自然语言<textarea class="st-input img-prompt" id="video-prompt" rows="5" maxlength="6000" required placeholder="描述视频内容、动作、镜头运动与场景…"></textarea></label>
         <div class="video-parameters video-main-row">
-        <label class="st-field">视频模型<select class="st-input" id="video-model"><option value="">尚未配置视频 API</option></select></label>
-        <label class="st-field">生成方式<select class="st-input" id="video-mode"><option value="text">文生视频</option><option value="image">图生视频</option><option value="frames">首尾帧</option></select></label>
-
+          <label class="st-field">视频服务<select class="st-input" id="video-service"><option value="">尚未配置视频 API</option></select></label>
+          <label class="st-field">选择模型<select class="st-input" id="video-model"><option value="">请选择服务</option></select></label>
+          <label class="st-field">生成方式<select class="st-input" id="video-mode"><option value="text">文生视频</option><option value="frames">首尾帧</option><option value="r2v">多图参考</option></select></label>
           <label class="st-field">时长（秒）<input class="st-input" id="video-seconds" type="number" min="1" max="15" value="5" required></label>
-          <label class="st-field">分辨率<span id="video-fixed-control"><select class="st-input" id="video-size"><option value="832x416">832 × 416</option><option value="960x480" selected>960 × 480</option><option value="1088x544">1088 × 544</option><option value="1216x608">1216 × 608</option><option value="1344x672">1344 × 672</option><option value="416x832">416 × 832</option><option value="480x960">480 × 960</option><option value="544x1088">544 × 1088</option><option value="608x1216">608 × 1216</option><option value="672x1344">672 × 1344</option></select></span><input class="st-input" id="video-resolved-size" readonly hidden aria-label="实际提交分辨率"></label>
+          <label class="st-field">音轨启用<select class="st-input" id="video-audio-enabled"><option value="off" selected>关闭</option><option value="on">开启</option></select></label>
+          <div class="st-field"><span>音频提示词</span><button class="st-btn st-btn--secondary" type="button" id="video-audio-edit" disabled>编辑</button></div>
+          <label class="st-field">分辨率模式<select class="st-input" id="video-resolution-mode"><option value="fixed">固定</option><option value="custom">手动输入</option><option value="region">框选</option></select></label>
+          <div class="st-field"><span>长</span><select class="st-input" id="video-fixed-width" aria-label="长"><option value="416">416</option><option value="480">480</option><option value="544">544</option><option value="608">608</option><option value="672">672</option><option value="832">832</option><option value="960" selected>960</option><option value="1088">1088</option><option value="1216">1216</option><option value="1344">1344</option></select><input class="st-input" id="video-width" type="number" step="any" value="960" aria-label="长" hidden><select class="st-input" id="video-region-width" aria-label="框选长" hidden disabled></select></div>
+          <div class="st-field"><span>高</span><select class="st-input" id="video-fixed-height" aria-label="高"><option value="416">416</option><option value="480" selected>480</option><option value="544">544</option><option value="608">608</option><option value="672">672</option><option value="832">832</option><option value="960">960</option><option value="1088">1088</option><option value="1216">1216</option><option value="1344">1344</option></select><input class="st-input" id="video-height" type="number" step="any" value="480" aria-label="高" hidden><select class="st-input" id="video-region-height" aria-label="框选高" hidden disabled></select></div>
         </div>
-        <div class="video-resolution-modes" role="group" aria-label="分辨率模式">
-          <span class="muted small">分辨率模式</span>
-          <div class="video-resolution-switch">
-            <button type="button" data-video-resolution="fixed" aria-pressed="true">固定</button>
-            <button type="button" data-video-resolution="custom" aria-pressed="false">手动输入</button>
-            <button type="button" data-video-resolution="region" aria-pressed="false" disabled title="请切换为图生视频或首尾帧">框选</button>
-          </div>
-        </div>
-        <div id="video-custom" hidden>
-          <div class="video-parameters"><label class="st-field">宽度<input class="st-input" id="video-width" type="number" step="any" value="960"></label><label class="st-field">高度<input class="st-input" id="video-height" type="number" step="any" value="480"></label></div>
-          <p class="muted small video-resolution-result" id="video-custom-result" role="status"></p>
-        </div>
-        <div id="video-region" hidden>
-          <div class="video-parameters"><label class="st-field">框选基准<select class="st-input" id="video-region-source"><option value="">请上传参考图</option></select></label><label class="st-field">长边<select class="st-input" id="video-region-long"><option value="800">800</option><option value="1024" selected>1024</option><option value="1248">1248</option></select></label></div>
-          <p class="muted small video-resolution-result" id="video-region-result" role="status"></p>
-        </div>
+        <p class="muted small" id="video-resolution-hint" role="status" hidden></p>
         <div class="video-frame-grid" id="video-frame-grid" hidden>
           <div class="img-reference video-frame" id="video-reference-wrap">
             <div class="img-reference-head"><strong>首帧参考图</strong><label class="st-btn st-btn--secondary img-ref-upload" for="video-reference">上传图片</label><input type="file" id="video-reference" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="st-btn st-btn--secondary" id="video-reference-clear" hidden>移除</button></div>
             <div id="video-reference-preview" class="video-crop-host" hidden></div>
-            <span class="muted small">拖动裁剪框，滚轮或滑块缩放。</span>
           </div>
           <div class="img-reference video-frame" id="video-last-wrap" hidden>
             <div class="img-reference-head"><strong>尾帧参考图</strong><label class="st-btn st-btn--secondary img-ref-upload" for="video-last">上传图片</label><input type="file" id="video-last" accept="image/png,image/jpeg,image/webp" hidden><button type="button" class="st-btn st-btn--secondary" id="video-last-clear" hidden>移除</button></div>
             <div id="video-last-preview" class="video-crop-host" hidden></div>
-            <span class="muted small">首尾帧均可独立使用。</span>
           </div>
         </div>
-        <div class="video-audio-row"><label class="mk-api-check"><input type="checkbox" id="video-audio-enabled" checked>生成音轨</label><label class="mk-api-check" id="video-music-wrap"><input type="checkbox" id="video-music">允许背景音乐</label></div>
-        <label class="st-field" id="video-audio-description">声音 / 配乐（可选）<textarea class="st-input img-prompt" id="video-audio" rows="2" maxlength="1000" placeholder="描述人声、环境音或音效"></textarea></label>
-        <p class="muted small">成片完成后自动下载保存。关闭音轨将请求无声视频；关闭背景音乐仅通过提示词约束。支持新规范的服务商保留成片 30 分钟。</p>
-        <div class="img-actions"><p class="muted small" id="video-submit-status" role="status">等待生成</p><button class="st-btn st-btn--primary" id="video-submit" type="submit" disabled>生成视频</button></div>
+        <section class="img-reference" id="video-r2v-wrap" hidden>
+          <div class="video-r2v-layout">
+            <div class="video-r2v-main"><div class="img-reference-head"><strong id="video-r2v-heading">视频分辨率选择</strong></div><div id="video-r2v-main-preview"><p class="muted small">请上传参考图</p></div></div>
+            <div class="video-r2v-side"><div class="img-reference-head"><strong>参考图 <span class="muted small" id="video-r2v-count">0/9</span></strong><label class="st-btn st-btn--secondary img-ref-upload" for="video-r2v-files">上传图片</label><input type="file" id="video-r2v-files" accept="image/png,image/jpeg,image/webp" multiple hidden></div>
+              <div class="video-r2v-grid" id="video-r2v-grid"></div>
+              <p class="muted small">按编号在提示词中使用 &lt;Picture 1&gt;、&lt;Picture 2&gt;…</p>
+            </div>
+          </div>
+          <div id="video-r2v-storage" hidden><div id="video-r1-wrap" hidden><div id="video-r1-preview" class="video-crop-host" hidden></div><button id="video-r1-clear" type="button" hidden>移除</button></div><div id="video-r2-wrap" hidden><div id="video-r2-preview" class="video-crop-host" hidden></div><button id="video-r2-clear" type="button" hidden>移除</button></div><div id="video-r3-wrap" hidden><div id="video-r3-preview" class="video-crop-host" hidden></div><button id="video-r3-clear" type="button" hidden>移除</button></div><div id="video-r4-wrap" hidden><div id="video-r4-preview" class="video-crop-host" hidden></div><button id="video-r4-clear" type="button" hidden>移除</button></div><div id="video-r5-wrap" hidden><div id="video-r5-preview" class="video-crop-host" hidden></div><button id="video-r5-clear" type="button" hidden>移除</button></div><div id="video-r6-wrap" hidden><div id="video-r6-preview" class="video-crop-host" hidden></div><button id="video-r6-clear" type="button" hidden>移除</button></div><div id="video-r7-wrap" hidden><div id="video-r7-preview" class="video-crop-host" hidden></div><button id="video-r7-clear" type="button" hidden>移除</button></div><div id="video-r8-wrap" hidden><div id="video-r8-preview" class="video-crop-host" hidden></div><button id="video-r8-clear" type="button" hidden>移除</button></div><div id="video-r9-wrap" hidden><div id="video-r9-preview" class="video-crop-host" hidden></div><button id="video-r9-clear" type="button" hidden>移除</button></div></div>
+        </section>
+        <div class="img-actions"><p class="muted small" id="video-submit-status" role="status">等待生成</p><button class="st-btn st-btn--secondary" type="button" id="video-save-draft">保存草稿</button><button class="st-btn st-btn--primary" id="video-submit" type="submit" disabled>生成视频</button></div>
       </form>
       <section class="st-card img-job-panel" aria-labelledby="video-job-heading">
         <div class="img-job-head">
           <div><strong class="card-title" id="video-job-heading">视频任务</strong><span class="muted small" id="video-task-count" role="status"></span></div>
-          <div class="img-job-actions"><button class="st-btn st-btn--secondary" id="video-refresh" type="button">刷新</button></div>
+          <div class="img-job-actions"><button class="st-btn st-btn--secondary" id="video-queue-drafts" type="button" disabled>按顺序提交草稿</button><button class="st-btn st-btn--secondary" id="video-refresh" type="button">刷新</button></div>
         </div>
         <div class="mk-category-tabs" id="video-job-tabs" role="group" aria-label="视频任务筛选">
           <button type="button" data-filter="all" aria-pressed="true">全部</button>
           <button type="button" data-filter="active" aria-pressed="false">进行中</button>
           <button type="button" data-filter="failed" aria-pressed="false">失败</button>
           <button type="button" data-filter="completed" aria-pressed="false">已完成</button>
+          <button type="button" data-filter="draft" aria-pressed="false">草稿</button>
         </div>
         <div id="video-task-list" class="video-task-list"><p class="muted small">暂无视频任务</p></div>
       </section>
     </div>
   </section>
+  <dialog class="video-job-log video-audio-dialog" id="video-audio-dialog">
+    <header><h3>音频提示词</h3><form method="dialog"><button type="submit" class="st-btn st-btn--secondary">确定</button></form></header>
+    <div class="video-audio-fields">
+      <textarea class="st-input img-prompt" id="video-audio" rows="4" maxlength="1000" placeholder="描述人声、环境音或音效…"></textarea>
+      <label class="mk-api-check"><input type="checkbox" id="video-music">允许背景音乐</label>
+    </div>
+  </dialog>
   <dialog id="video-job-log" class="video-job-log" aria-labelledby="video-job-log-title">
     <header><h3 id="video-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
     <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
@@ -812,9 +809,9 @@
     <div class="mk-api-two">
       <label class="st-field">API Key<input class="st-input" id="video-api-key" type="password" autocomplete="new-password" placeholder="编辑时留空保留原密钥"></label>
       <div class="st-field mk-api-model-field">
-        <label for="video-api-model">模型 ID</label>
-        <div class="mk-api-model-row"><input class="st-input" id="video-api-model" maxlength="120" required placeholder="video-model-id"><button type="button" class="st-btn st-btn--secondary" id="video-api-discover">获取模型</button></div>
-        <select class="st-input" id="video-api-models" aria-label="探测到的视频模型" hidden></select>
+        <label for="video-api-model">模型 ID（可多选）</label>
+        <div class="mk-api-model-row"><input class="st-input" id="video-api-model" maxlength="6000" required placeholder="模型 ID，多个用逗号分隔"><button type="button" class="st-btn st-btn--secondary" id="video-api-discover">获取模型</button></div>
+        <select class="st-input" id="video-api-models" aria-label="探测到的视频模型" multiple hidden></select>
       </div>
     </div>
     <p class="muted small" id="video-api-status" role="status"></p>
@@ -854,12 +851,12 @@
       <div class="mk-api-two">
         <label class="st-field">API Key<input class="st-input" type="password" id="mk-api-key" autocomplete="new-password" placeholder="输入密钥"></label>
         <div class="st-field mk-api-model-field">
-          <label for="mk-api-model">模型 ID</label>
+          <label for="mk-api-model">模型 ID（可多选）</label>
           <div class="mk-api-model-row">
-            <input class="st-input" id="mk-api-model" maxlength="120" required placeholder="image-model-id">
+            <input class="st-input" id="mk-api-model" maxlength="6000" required placeholder="模型 ID，多个用逗号分隔">
             <button class="st-btn st-btn--secondary" id="mk-api-discover" type="button">获取模型</button>
           </div>
-          <select class="st-input" id="mk-api-model-list" aria-label="探测到的模型" hidden></select>
+          <select class="st-input" id="mk-api-model-list" aria-label="探测到的模型" multiple hidden></select>
           <span class="muted small" id="mk-api-discover-status" role="status" hidden></span>
         </div>
       </div>
@@ -877,11 +874,7 @@
         <label class="mk-api-check"><input type="checkbox" id="mk-api-chat-confirm">聊天内调用时询问一次确认</label>
         <span class="muted small">默认关闭。仅在聊天中模型调用此 API 生图时生效；独立生图页面始终不弹确认。</span>
       </div>
-      <label class="st-field">尺寸支持范围<select class="st-input" id="mk-api-sizes">
-        <option value="standard">标准分辨率（9 组宽 × 高）</option>
-        <option value="all">本地建议分辨率（384 / 512 / 768 / 1024）</option>
-        <option value="custom">自定义（宽高分别输入，16 的倍数）</option>
-        <option value="square">仅 1024 × 1024（兼容旧配置）</option></select></label>
+
       <div class="mk-api-two">
         <label class="st-field">生图质量<select class="st-input" id="mk-api-quality">
           <option value="default">服务商默认</option><option value="auto">自动</option><option value="low">低</option><option value="medium" selected>中</option><option value="high">高</option></select></label>
@@ -953,16 +946,16 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.7.0-v0.2.20-poly.12"></script>
+<script src="web/versions.js?v=0.7.1-v0.2.20-poly.12"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
 <script src="web/native-tool-client.js?v=20261208-preserve-preamble"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
 <script src="web/native-turn-stream.js?v=20261121-native-stream-fix"></script>
 <script src="web/app.js?v=20261208-video-v2"></script>
 <script src="web/chat-api-settings.js?v=20261207-chat-model-theme"></script>
-<script src="web/image-resolution.js?v=20261119-square-1536"></script>
+<script src="web/image-resolution.js?v=20261208-material-r2v-layout"></script>
 <script src="web/disk-images.js?v=20261208-reference"></script>
-<script src="web/auth-images.js?v=20261208-video-v2"></script>
+<script src="web/auth-images.js?v=20261208-r2v"></script>
 <script src="web/disk-cache-settings.js?v=20261207-disk-cache"></script>
 <script src="web/chat-image-viewer.js?v=20261121-readonly"></script>
 <script src="web/reference-normalize.js?v=20261121-reference-normalize"></script>
@@ -970,17 +963,17 @@
   <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
-<script src="web/image-studio.js?v=20261208-reference"></script>
+<script src="web/image-studio.js?v=20261208-video-batch"></script>
 <script src="web/reference-library.js?v=20261208-video-v2"></script>
-<script src="web/video-studio.js?v=20261208-video-task-tabs"></script>
+<script src="web/video-studio.js?v=20261208-video-batch"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
 <script src="web/i18n-data.js?v=20261126-chat-discovery"></script>
 <script src="web/gallery-i18n.js?v=20261119-mobile-viewer"></script>
 <script src="web/i18n.js"></script>
-<script src="web/dropdown.js?v=20261208-video-v2"></script>
-<script src="web/image-api-settings.js?v=20261208-async"></script>
+<script src="web/dropdown.js?v=20261208-model-specific-sizes"></script>
+<script src="web/image-api-settings.js?v=20261208-model-specific-sizes"></script>
 <script src="web/local-model-settings.js?v=20261121-sdxl-adapter"></script>
-<script src="web/gallery.js?v=20261208-video-v2"></script>
+<script src="web/gallery.js?v=20261208-r2v"></script>
 </body>
 </html>

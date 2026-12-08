@@ -97,14 +97,14 @@ class ImageWorker:
         self.store.execute_claimed(ident, request)
         return True
 
-    @staticmethod
-    def _lane(request):
+    def _lane(self,request):
         if request.get("kind")=="upscale":
             return ("local","upscale")
         profile=request.get("strata_image_profile","")
         if isinstance(profile,str) and profile.startswith("local-"):
             return ("local","gpu")
-        return ("api",str(profile))
+        service=image_providers.get(self.store,profile)
+        return ("api",str((service or {}).get("service_id",profile)))
 
     def _eligible(self,request,active):
         lane,profile=self._lane(request)
@@ -113,7 +113,7 @@ class ImageWorker:
         api_count=Counter(key for _,key in active.values() if key[0]=="api")
         if sum(api_count.values())>=MAX_API_INFLIGHT:
             return False
-        service=image_providers.get(self.store,profile)
+        service=image_providers.get(self.store,request.get("strata_image_profile",""))
         # A deleted service will fail normally when the job is dispatched,
         # but should not stall the entire queue forever.
         configured=service.get("concurrency",1) if service else 1

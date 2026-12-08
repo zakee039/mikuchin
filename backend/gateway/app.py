@@ -603,16 +603,20 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     result={"job":jobs.detail(query["id"][0])} if query.get("id") else {"jobs":jobs.listing(completed=query.get("completed")==["1"])}
                 elif request.get("action")=="submit":
                     result={"job":jobs.submit(request)}
+                elif request.get("action")=="save_draft":
+                    result={"job":jobs.save_draft(request)}
+                elif request.get("action")=="queue_drafts":
+                    result=jobs.queue_drafts(request.get("ids"))
                 else:
                     result=jobs.action(request)
                 self._json(200,result)
             elif request is None:
-                match=re.fullmatch(VIDEO_JOBS+r"/(content|reference|last-frame)/([a-f0-9]{32})",path)
+                match=re.fullmatch(VIDEO_JOBS+r"/(content|reference|last-frame|ref-[1-9])/([a-f0-9]{32})",path)
                 if not match:
                     self._error(404,"Video resource not found","not_found")
                     return
                 reference=match[1]!="content"
-                file=jobs.media(match[2],reference,last=match[1]=="last-frame")
+                file=jobs.media(match[2],reference,last=match[1]=="last-frame",ref_index=int(match[1][4:]) if match[1].startswith("ref-") else None)
                 with file.open("rb") as stream:
                     size=os.fstat(stream.fileno()).st_size
                     self.send_response(200)

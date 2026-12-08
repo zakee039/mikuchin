@@ -67,7 +67,11 @@ class MockAPI:
                     for part in message.iter_parts():
                         name=part.get_param("name",header="content-disposition")
                         val=part.get_payload(decode=True)
-                        data[name]=val if part.get_filename() else val.decode()
+                        value=val if part.get_filename() else val.decode()
+                        if name=="ref_images":
+                            data.setdefault(name,[]).append(value)
+                        else:
+                            data[name]=value
                 outer.posts.append(data)
                 if outer.submit_error:
                     self.send(504,{})
@@ -131,6 +135,58 @@ class VideoTests(unittest.TestCase):
         with self.jobs._db() as c:
             row=c.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone()
             self.jobs._update(c,self.jobs._decode(row),next_at=time.time()-1)
+
+    def test_multi_model_service_freezes_requested_model(self):
+        service=self.jobs.services()[0]
+        saved=self.jobs.save_service({"id":service["id"],"name":"Test API",
+            "base_url":self.mock.base,"models":["minimax-h3","alternate-video"],"api_key":"","proxy":False})
+        self.assertEqual(saved["models"],["minimax-h3","alternate-video"])
+        req=self.payload|{"service_id":service["id"],"model":"alternate-video"}
+        j=self.jobs.submit(req)
+        self.assertEqual(j["model"],"alternate-video")
+        self.assertEqual(self.jobs.submit(req)["id"],j["id"])
+        with self.assertRaises(ValueError):
+            self.jobs.submit(req|{"model":"minimax-h3"})
+        with self.assertRaises(ValueError):
+            self.jobs.submit(req|{"request_id":uuid.uuid4().hex,"model":"unconfigured"})
+        self.jobs.tick()
+        self.assertEqual(self.mock.posts[-1]["model"],"alternate-video")
+
+    def test_r2v_ordered_refs_persist_restore_and_submit(self):
+        service=self.jobs.services()[0]
+        self.jobs.save_service({"id":service["id"],"name":"Test API","base_url":self.mock.base,
+            "models":["minimax-h3","minimax-h3-r2v"],"api_key":"","proxy":False})
+        def picture(size,color):
+            buf=io.BytesIO()
+            Image.new("RGB",size,color).save(buf,"PNG")
+            return "data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode()
+        refs=[picture((640,800),"red"),picture((320,240),"blue")]
+        req=self.payload|{"service_id":service["id"],"model":"minimax-h3-r2v","ref_images":refs,
+            "ref_image_size":"match","prompt":"Move <Picture 1> beside <Picture 2>","audio":False}
+        job=self.jobs.submit(req)
+        self.assertEqual(job["ref_count"],2)
+        self.assertFalse(job["has_reference"])
+        self.assertFalse(job["has_last_frame"])
+        self.assertEqual(self.jobs.submit(req)["id"],job["id"])
+        with self.assertRaises(ValueError):
+            self.jobs.submit(req|{"ref_images":refs[::-1]})
+        with self.assertRaises(ValueError):
+            self.jobs.media(job["id"],True,ref_index=3)
+        with Image.open(self.jobs.media(job["id"],True,ref_index=1)) as im:
+            self.assertEqual(im.size,(640,800))
+        for delta in ({"first_frame":image()},{"ref_images":refs*5},{"model":"minimax-h3"},{"ref_images":[]},{"ref_image_size":"invalid"}):
+            with self.assertRaises(ValueError):
+                self.jobs.submit(req|delta|{"request_id":uuid.uuid4().hex})
+        self.jobs.tick()
+        sent=self.mock.posts[-1]
+        self.assertEqual(sent["model"],"minimax-h3-r2v")
+        self.assertEqual(sent["ref_image_size"],"match")
+        self.assertEqual(sent["audio"],"false")
+        self.assertNotIn("first_frame",sent)
+        self.assertNotIn("last_frame",sent)
+        self.assertEqual(len(sent["ref_images"]),2)
+        for actual,expected in zip(sent["ref_images"],[(640,800),(320,240)]):
+            with Image.open(io.BytesIO(actual)) as im:self.assertEqual(im.size,expected)
 
     def status(self, ident):
         return next(x for x in self.jobs.listing() if x["id"]==ident)
@@ -345,6 +401,98 @@ class VideoTests(unittest.TestCase):
         self.complete(j["id"])
         self.jobs.tick()
         self.assertEqual(len(self.mock.posts),2)
+
+    def test_draft_persists_incomplete_input_without_provider_io_and_activates_once(self):
+        ident=uuid.uuid4().hex
+        svc=self.jobs.services()[0]
+        draft={"service_id":svc["id"],"model":"minimax-h3","mode":"frames","prompt":"","sound":"wind",
+               "music":False,"audio":False,"seconds":"5","resolution_mode":"region","fixed_width":"960",
+               "fixed_height":"480","width":"960","height":"480","region_long":1024,"region_which":None,
+               "size":"","refs":[{"key":"first","raw":image(),"cx":.5,"cy":.5,"zoom":1,"chosen":False,
+                    "intent":{"x":0,"y":0,"w":1,"h":1}}]}
+        j=self.jobs.save_draft({"id":ident,"draft":draft})
+        self.assertEqual(j["status"],"draft")
+        self.assertNotIn("draft_payload",j)
+        self.jobs.tick()
+        self.assertEqual(self.mock.posts,[])
+        self.jobs=VideoJobs(self.root)
+        self.assertEqual(self.jobs.detail(ident)["draft_payload"],draft)
+        self.assertNotIn("draft_payload",self.jobs.listing()[0])
+        self.assertEqual(self.jobs.listing(completed=True),[])
+        draft["prompt"]="finished"
+        self.jobs.save_draft({"id":ident,"draft":draft})
+        payload=self.payload|{"request_id":ident,"first_frame":image()}
+        with self.assertRaises(ValueError):self.jobs.submit(payload)
+        self.assertEqual(self.jobs.submit(payload|{"draft_id":ident})["status"],"queued")
+        self.assertEqual(self.jobs.submit(payload|{"draft_id":ident})["id"],ident)
+        self.assertEqual(len(self.jobs.listing()),1)
+        with self.assertRaises(ValueError):self.jobs.save_draft({"id":ident,"draft":draft})
+        self.jobs.tick()
+        self.assertEqual(len(self.mock.posts),1)
+        self.assertNotIn("draft_payload",self.jobs.detail(ident))
+        other=uuid.uuid4().hex
+        self.jobs.save_draft({"id":other,"draft":draft})
+        self.jobs.action({"id":other,"action":"delete_record"})
+        self.assertEqual(len(self.jobs.listing()),1)
+
+    def test_batch_drafts_run_in_creation_order_and_continue_after_failure(self):
+        svc=self.jobs.services()[0]
+        base={"service_id":svc["id"],"model":"minimax-h3","mode":"text","prompt":"", "sound":"",
+              "music":False,"audio":False,"seconds":"5","resolution_mode":"fixed",
+              "fixed_width":"960","fixed_height":"480","width":"960","height":"480",
+              "region_long":1024,"region_which":None,"size":"960x480","refs":[]}
+        ids=[uuid.uuid4().hex for _ in range(4)]
+        for ident,prompt in zip(ids,["first","", "third","not selected"]):
+            self.jobs.save_draft({"id":ident,"draft":base|{"prompt":prompt}})
+        result=self.jobs.queue_drafts(ids[:3][::-1])
+        self.assertEqual(result["ids"],ids[:3])
+        self.assertEqual(self.jobs.queue_drafts(ids[:3])["queued"],0)
+        self.assertEqual(self.mock.posts,[])
+        self.jobs=VideoJobs(self.root)
+        self.jobs.tick()
+        self.assertEqual(self.mock.posts,[])
+        self.jobs.tick()
+        self.assertEqual([p["prompt"] for p in self.mock.posts],["first"])
+        self.mock.states["vid_1"]="failed"
+        self.due(ids[0]);self.jobs.tick()
+        self.assertEqual(self.status(ids[0])["status"],"failed")
+        self.jobs.tick()
+        self.assertEqual(self.status(ids[1])["status"],"failed")
+        self.assertEqual(self.jobs.detail(ids[1])["draft_payload"]["prompt"],"")
+        self.jobs.tick();self.jobs.tick()
+        self.assertEqual([p["prompt"] for p in self.mock.posts],["first","third"])
+        self.complete(ids[2])
+        self.assertEqual(self.status(ids[2])["status"],"completed")
+        self.assertEqual(self.status(ids[3])["status"],"draft")
+        self.assertEqual(len(self.mock.posts),2)
+
+    def test_batch_draft_region_and_reference_order(self):
+        svc=self.jobs.services()[0]
+        self.jobs.save_service({"id":svc["id"],"name":"Test API","base_url":self.mock.base,
+            "models":["minimax-h3","minimax-h3-r2v"],"api_key":"","proxy":False})
+        def ref(key,color,size):
+            b=io.BytesIO();Image.new("RGB",size,color).save(b,"PNG")
+            return {"key":key,"raw":"data:image/png;base64,"+base64.b64encode(b.getvalue()).decode(),
+                    "cx":.5,"cy":.5,"zoom":1,"chosen":key=="r2",
+                    "intent":{"x":.25,"y":.25,"w":.5,"h":.5}}
+        d={"service_id":svc["id"],"model":"minimax-h3-r2v","mode":"r2v","prompt":"Move <Picture 1>",
+           "sound":"wind","music":False,"audio":True,"seconds":"5","resolution_mode":"region",
+           "fixed_width":"960","fixed_height":"480","width":"960","height":"480",
+           "region_long":800,"region_which":"r2","size":"800x448",
+           "refs":[ref("r2","red",(800,450)),ref("r1","blue",(320,240))]}
+        ident=uuid.uuid4().hex
+        self.jobs.save_draft({"id":ident,"draft":d})
+        self.jobs.queue_drafts([ident]);self.jobs.tick();self.jobs.tick()
+        sent=self.mock.posts[-1]
+        self.assertEqual(sent["size"],"800x448")
+        self.assertIn("Audio: wind",sent["prompt"])
+        self.assertEqual(len(sent["ref_images"]),2)
+        with Image.open(io.BytesIO(sent["ref_images"][0])) as im:
+            self.assertGreater(im.getpixel((0,0))[0],200)
+            self.assertAlmostEqual(im.width/im.height,800/448,places=2)
+        with Image.open(io.BytesIO(sent["ref_images"][1])) as im:
+            self.assertEqual(im.size,(320,240))
+            self.assertGreater(im.getpixel((0,0))[2],200)
 
     def test_gateway_auth_and_remote_configuration(self):
         root=Path(self.tmp.name)/"gateway-video"

@@ -34,9 +34,9 @@
       const card=make("article","video-gallery-card"),open=make("button","gallery-card");
       open.type="button";open.setAttribute("aria-label","播放视频");
       const frame=make("div","gallery-card-media");
-      if(item.has_reference||item.has_last_frame){
+      if(item.has_reference||item.has_last_frame||item.ref_count){
         const img=make("img");img.alt="参考帧";
-        frame.append(img);secure.observe(img,videoApi+"/"+(item.has_reference?"reference":"last-frame")+"/"+item.id);
+        frame.append(img);secure.observe(img,videoApi+"/"+(item.ref_count?"ref-1":item.has_reference?"reference":"last-frame")+"/"+item.id);
       }
       frame.append(make("span","video-gallery-play","▶"));
       const meta=make("div","gallery-card-meta");

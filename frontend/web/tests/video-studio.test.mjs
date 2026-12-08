@@ -8,14 +8,14 @@ const html=readFileSync(new URL("../index.html",import.meta.url),"utf8");
 const gallery=readFileSync(new URL("../gallery.js",import.meta.url),"utf8");
 const refs=readFileSync(new URL("../reference-library.js",import.meta.url),"utf8");
 function section(a,b){const x=js.indexOf(a),y=js.indexOf(b,x);assert.ok(x>=0&&y>x);return js.slice(x,y);}
-test("video parameters share one row, use real model selection and optional frame fields",()=>{
-  const start=html.indexOf('video-parameters video-main-row'),end=html.indexOf('id="video-custom"',start);
+test("video parameters use three aligned rows, independent service and model, optional frames",()=>{
+  const start=html.indexOf('video-parameters video-main-row'),end=html.indexOf('id="video-frame-grid"',start);
   const row=html.slice(start,end);
-  for(const field of ["video-model","video-mode","video-seconds","video-size"])assert.ok(row.includes('id="'+field+'"'));
+  for(const field of ["video-service","video-model","video-mode","video-seconds","video-audio-enabled","video-audio-edit","video-resolution-mode","video-fixed-width","video-fixed-height"])assert.ok(row.includes('id="'+field+'"'));
   assert.match(js,/mode==="frames"&&!first&&!last/);
   assert.match(js,/if\(firstRaw\)payload\.first_frame=firstRaw/);
   assert.match(js,/if\(lastRaw\)payload\.last_frame=lastRaw/);
-  assert.match(js,/service_id:service.id/);
+  assert.match(js,/service_id:service.id,model:model.value/);
 });
 test("crop rectangle remains in bounds and preserves exact output aspect",()=>{
   const ctx={};vm.createContext(ctx);
@@ -57,7 +57,8 @@ test("discovered video models appear in an actual select and populate the editab
   assert.match(html,/<select[^>]+id="video-api-models"[^>]+hidden/);
   assert.doesNotMatch(html,/<datalist id="video-api-models"/);
   assert.match(js,/dl.hidden=!models.length/);
-  assert.match(js,/get\("video-api-models"\)\.onchange=.*get\("video-api-model"\)\.value=value/);
+  assert.match(js,/get\("video-api-models"\)\.onchange=.*selectedOptions/);
+  assert.match(html,/<select[^>]+id="video-api-models"[^>]+multiple/);
 });
 
 test("custom resolution rounds to nearest multiple of 32 and rejects out-of-limit sizes",()=>{
@@ -89,10 +90,18 @@ test("free crop snaps around original center, preserves aspect and stays within 
   }
 });
 test("video preset list and API modal use compact, independent controls",()=>{
-  const presets=html.match(/<select[^>]+id="video-size">([\s\S]*?)<\/select>/)[1];
-  assert.deepEqual([...presets.matchAll(/value="([^"]+)"/g)].map(m=>m[1]),["832x416","960x480","1088x544","1216x608","1344x672","416x832","480x960","544x1088","608x1216","672x1344"]);
-  assert.deepEqual([...html.matchAll(/data-video-resolution="([^"]+)"/g)].map(m=>m[1]),["fixed","custom","region"]);
-  assert.match(js,/if\(mode==="text"&&resolutionMode==="region"\)resolutionMode="fixed"/);
+  for(const dim of ["width","height"]){
+    const presets=html.match(new RegExp('<select[^>]+id="video-fixed-'+dim+'"[^>]*>([\\s\\S]*?)</select>'))[1];
+    assert.deepEqual([...presets.matchAll(/value="([^"]+)"/g)].map(m=>m[1]),["416","480","544","608","672","832","960","1088","1216","1344"]);
+  }
+  assert.match(html,/id="video-resolution-mode"/);
+  assert.match(js,/f\?\.regionChosen&&visibleFrames\(\)\.includes\(regionWhich\)/);
+  assert.match(js,/f\.regionChosen=true;regionWhich=which/);
+  assert.match(html,/id="video-audio-enabled"><option value="off" selected/);
+  assert.match(html,/id="video-audio-dialog"/);
+  assert.match(html,/id="video-clear"/);
+  assert.doesNotMatch(html,/id="video-region-source"|id="video-size"/);
+  assert.doesNotMatch(js,/slider\.type="range"/);
   assert.match(html,/<dialog[^>]+id="video-api-dialog"/);
   assert.match(html,/<form id="video-api-form" class="mk-api-form">/);
   assert.match(js,/settingsDialog\.showModal\(\)/);
@@ -105,7 +114,7 @@ test("video cards reuse image task layout, show playable preview and independent
   assert.match(js,/img-job-item video-job-item/);
   assert.match(js,/video-job-output/);
   assert.match(js,/b.onclick=\(\)=>void openMedia\(j\)/);
-  assert.match(js,/taskAction\("编辑",\(\)=>void editTask\(j\)\)/);
+  assert.match(js,/taskAction\("编辑",\(\)=>void editTask\(jobs\.find\(x=>x\.id===j\.id\)\|\|j\)\)/);
   assert.match(js,/taskAction\("日志",\(\)=>openLog\(j\)\)/);
   assert.match(js,/action\(j,"delete_record"\)/);
   assert.match(html,/<dialog id="video-job-log"/);
@@ -116,13 +125,74 @@ test("task editing restores cropped frames and does not submit generation",()=>{
   assert.match(edit,/fetchFrame\(j,"last"\)/);
   assert.match(edit,/j.editor\?\.prompt\|\|j.prompt/);
   assert.doesNotMatch(edit,/action:"submit"/);
-  assert.match(edit,/revision!==formRevision/);
+  assert.match(edit,/initialRevision!==formRevision/);
 });
 test("video task filters share image task tabs and retain failed/unknown grouping",()=>{
   assert.match(html,/class="mk-category-tabs" id="video-job-tabs"/);
   const tabs=html.slice(html.indexOf('id="video-job-tabs"'),html.indexOf('id="video-task-list"'));
-  assert.deepEqual([...tabs.matchAll(/data-filter="([^"]+)"/g)].map(x=>x[1]),["all","active","failed","completed"]);
+  assert.deepEqual([...tabs.matchAll(/data-filter="([^"]+)"/g)].map(x=>x[1]),["all","active","failed","completed","draft"]);
   assert.doesNotMatch(html,/id="video-filter"/);
   assert.match(js,/taskFilter=button.dataset.filter/);
-  assert.match(js,/filter==="failed"&&!active.has\(j.status\)&&j.status!=="completed"/);
+  assert.match(js,/filter==="failed"&&!active.has\(j.status\)&&!\["completed","draft"\].includes\(j.status\)/);
+});
+
+test("region long edge selector lives in the main dimensions and tracks crop orientation",()=>{
+  assert.match(html,/<select[^>]*id="video-region-width"/);
+  assert.match(html,/<select[^>]*id="video-region-height"/);
+  assert.match(js,/dim===longDim/);
+  assert.match(js,/\[672,800,1024,1248,1536\]/);
+  assert.doesNotMatch(js,/f\.tier/);
+  const ctx={};vm.createContext(ctx);
+  vm.runInContext(section("  function alignedSize(","  function regionFrame("),ctx);
+  assert.equal(ctx.sizeForRegion({w:300,h:500},1536).value,"928x1536");
+  assert.equal(ctx.sizeForRegion({w:500,h:300},672).value,"672x416");
+});
+
+test("R2V has ordered multi-image mode and no frame aliases",()=>{
+  assert.match(html,/<option value="r2v">多图参考/);
+  assert.match(html,/id="video-r2v-files"[^>]*multiple/);
+  assert.equal([...html.matchAll(/id="video-r[1-9]-wrap"/g)].length,9);
+  assert.match(js,/payload\.ref_images=r2vOrder\.map/);
+  assert.match(js,/payload\.ref_image_size="match"/);
+  assert.match(js,/j\.ref_count\|\|0/);
+  assert.match(js,/if\(isR2v\(\)!==\(mode==="r2v"\)/);
+});
+
+test("R2V split layout exposes only first canvas, ordering and deletion controls",()=>{
+  assert.match(html,/id="video-r2v-main-preview"/);
+  assert.match(html,/id="video-r2v-grid"/);
+  assert.doesNotMatch(html,/<option value="image">图生视频/);
+  assert.match(js,/r2vOrder\.slice\(0,1\)/);
+  assert.match(js,/r2vOrder=\[k,\.\.\.r2vOrder\.filter/);
+  assert.match(js,/frames\[k\]\.regionChosen=false/);
+  assert.match(js,/frames\[r2vOrder\[0\]\]===f/);
+  assert.match(js,/btn\("删除",/);
+});
+
+test("video reference thumbnails open the shared viewer at the current ordered index",()=>{
+  assert.match(js,/node\("button","video-r2v-thumb img-ref-open"\)/);
+  assert.match(js,/MikuchinImageStudio\.showReferenceImages\(/);
+  assert.match(js,/objectUrl:frames\[key\]\.img\.src/);
+  assert.match(js,/r2vOrder\.indexOf\(k\)/);
+});
+
+test("first thumbnail preview is independent of disabled move-first control",()=>{
+  assert.match(js,/tile\.querySelectorAll\("\.img-ref-buttons button"\)/);
+  assert.doesNotMatch(js,/tile\.querySelectorAll\("button"\)/);
+});
+test("video draft save and activation are separate and drafts are excluded from failures",()=>{
+  assert.match(html,/id="video-save-draft"/);
+  assert.match(html,/data-filter="draft"/);
+  assert.match(js,/action:"save_draft",id:ident,draft:snapshot/);
+  assert.match(js,/if\(draftId===requestId\)payload\.draft_id=draftId/);
+  assert.match(js,/draft_payload/);
+  assert.match(js,/filter==="draft"&&j.status==="draft"/);
+  assert.match(js,/!\["completed","draft"\].includes\(j.status\)/);
+});
+
+test("batch draft submission is explicit and freezes selected ids",()=>{
+  assert.match(html,/id="video-queue-drafts"/);
+  assert.match(js,/const ids=jobs.filter\(j=>j.status==="draft"\).map/);
+  assert.match(js,/confirm\("按创建时间从早到晚提交 /);
+  assert.match(js,/request\(api,\{action:"queue_drafts",ids\}\)/);
 });

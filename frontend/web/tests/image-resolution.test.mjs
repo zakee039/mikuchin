@@ -43,15 +43,42 @@ test("Image Studio and chat controls show width first and height second", () => 
     const widthAt=html.indexOf(`id="${prefix}-width"`);
     const heightAt=html.indexOf(`id="${prefix}-height"`);
     assert.ok(widthAt>=0 && heightAt>=0 && widthAt<heightAt,prefix);
-    assert.match(html.slice(Math.max(0,widthAt-100),widthAt),/>宽\s*<select/);
-    assert.match(html.slice(Math.max(0,heightAt-100),heightAt),/>高\s*<select/);
+    if(prefix==="img"){
+      assert.match(html.slice(widthAt,widthAt+80),/aria-label="长"/);
+      assert.match(html.slice(heightAt,heightAt+80),/aria-label="高"/);
+    }else{
+      assert.match(html.slice(Math.max(0,widthAt-100),widthAt),/>宽\s*<select/);
+      assert.match(html.slice(Math.max(0,heightAt-100),heightAt),/>高\s*<select/);
+    }
   }
-  assert.match(studio,/size: currentSize\(\)\.size/);
-  assert.match(studio,/requested_size:currentSize\(\)\.size/);
+  assert.match(studio,/size: draftSize\(\)\.size/);
+  assert.match(studio,/requested_size:draftSize\(\)\.size/);
 });
 
 test("the shared size definitions are loaded before both user interfaces", () => {
   assert.ok(html.indexOf('web/image-resolution.js') < html.indexOf('web/image-studio.js'));
   assert.ok(html.indexOf('web/image-resolution.js') < html.indexOf('web/characters.js'));
-  assert.match(html, /<option value="custom">自定义/);
+  assert.match(html, /<option value="first">首图/);
+  assert.doesNotMatch(html, /id="mk-api-sizes"/);
+});
+
+test("studio independent sides preserve exact API presets and local alignment",()=>{
+  const api={family:"api"},local={family:"qwen_turbo",max_side:2048};
+  assert.deepEqual([...resolution.fixedSides],[768,960,1152,1248,1440]);
+  assert.deepEqual([...resolution.fixedSidesFor({family:"api",model:"gpt-image-2.6"})],[1024,1254,1536]);
+  assert.deepEqual([...resolution.fixedSidesFor({family:"api",model:"qwen-image-2.1"})],[768,960,1152,1248,1440]);
+  assert.equal(resolution.studioDimensions(api,"fixed",764,1254).size,"764x1254");
+  assert.equal(resolution.studioDimensions(local,"fixed",764,1254).size,"768x1248");
+  assert.equal(resolution.studioDimensions(local,"fixed",1040,576).size,"1056x576");
+  assert.equal(resolution.studioDimensions({...local,max_side:1024},"fixed",1536,576),null);
+});
+test("first image follows orientation, tier, aspect and valid dimensions",()=>{
+  const api={family:"api"},local={family:"qwen_turbo",max_side:2048};
+  assert.deepEqual([...resolution.longEdges],[672,800,1024,1248,1536]);
+  assert.equal(resolution.studioDimensions(api,"first",0,0,{w:1600,h:1000},1248).size,"1248x768");
+  assert.equal(resolution.studioDimensions(api,"first",0,0,{w:1000,h:1600},1248).size,"768x1248");
+  assert.equal(resolution.studioDimensions(local,"first",0,0,{w:1600,h:1000},1248).size,"1248x768");
+  assert.equal(resolution.studioDimensions(api,"first",0,0,{w:1536,h:1024},1024).size,"1024x672");
+  assert.equal(resolution.studioDimensions(api,"first",0,0,null,1024),null);
+  assert.equal(resolution.studioDimensions(api,"first",0,0,{w:8000,h:100},1024),null);
 });

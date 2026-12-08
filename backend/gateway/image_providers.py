@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import io
 import ipaddress
 import json
@@ -48,6 +49,8 @@ STANDARD_SIZES = (
 
 def allowed_image_size(mode: str, width: int, height: int) -> bool:
     """Width x height, never height x width. Providers may impose tighter limits."""
+    if mode == "unified":
+        return all(256 <= value <= 4096 for value in (width,height))
     if mode == "standard":
         return (width, height) in STANDARD_SIZES
     if mode == "all":  # Historic name; now the local-recommended preset pack.
@@ -121,13 +124,43 @@ def _write(svc, values):
         tmp.unlink(missing_ok=True)
 
 
+def service_models(entry):
+    """Legacy registries contain one model; read them without mutating files."""
+    models=entry.get("models")
+    return models if isinstance(models,list) and models else [entry["model"]]
+
+
+def validate_models(payload):
+    values=payload.get("models")
+    if values is None:
+        values=[payload.get("model")]
+    if not isinstance(values,list) or not 1 <= len(values) <= 50:
+        raise ImageServiceError("Select 1–50 model IDs")
+    result=[]
+    for value in values:
+        if not isinstance(value,str) or not 1<=len(value.strip())<=120 or any(ord(c)<32 for c in value):
+            raise ImageServiceError("model ID must be 1–120 characters")
+        if value.strip() not in result:
+            result.append(value.strip())
+    return result
+
+
+def model_profile(entry,model):
+    # Existing profile IDs retain their original model identity. Never route
+    # an old draft or queued request to a different model after deselection.
+    if model==entry.get("legacy_model",entry["model"]):
+        return entry["id"]
+    digest=hashlib.sha256((entry["id"]+"\0"+model).encode()).hexdigest()
+    return "api-m-"+digest[:40]
+
+
 def public(entry):
     return {k: entry[k] for k in (
         "id", "name", "base_url", "model", "proxy", "proxy_url",
         "reference_mode", "negative", "seed", "steps", "sizes", "concurrency",
         "chat_confirm_each_call",
         "timeout_seconds", "connect_timeout_seconds",
-    ) if k in entry} | {"has_key": bool(entry.get("api_key")),
+    ) if k in entry} | {"models":service_models(entry),"has_key": bool(entry.get("api_key")),
                        "supports_async": entry.get("supports_async", False) is True,
                        "concurrency": entry.get("concurrency", 1),
                        "chat_confirm_each_call": entry.get("chat_confirm_each_call", False),
@@ -145,7 +178,11 @@ def list_services(svc):
 
 def get(svc, ident):
     with _LOCK:
-        return next((dict(s) for s in _read(svc) if s.get("id") == ident), None)
+        for entry in _read(svc):
+            for model in service_models(entry):
+                if model_profile(entry,model)==ident:
+                    return dict(entry,id=ident,service_id=entry["id"],model=model)
+        return None
 
 
 def save_service(svc, payload):
@@ -160,15 +197,14 @@ def save_service(svc, payload):
         if prev is None and len(entries) >= 30:
             raise ImageServiceError("at most 30 image API services")
         name = payload.get("name")
-        model = payload.get("model")
+        models = validate_models(payload)
+        model = models[0]
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
             raise ImageServiceError("service name must be 1–80 characters")
-        if not isinstance(model, str) or not 1 <= len(model.strip()) <= 120:
-            raise ImageServiceError("model ID must be 1–120 characters")
         ref = payload.get("reference_mode", "none")
         if ref not in ("multi", "single", "none"):
             raise ImageServiceError("reference mode must be multi, single or none")
-        sizes = payload.get("sizes", "standard")
+        sizes = payload.get("sizes", (prev or {}).get("sizes","standard"))
         if sizes not in ("standard", "all", "square", "custom"):
             raise ImageServiceError("invalid size preset")
         concurrency = payload.get("concurrency", 1)
@@ -212,7 +248,9 @@ def save_service(svc, payload):
             key = prev.get("api_key", "")
         entry = {
             "id": ident, "name": name.strip(), "base_url": _url(payload.get("base_url")),
-            "api_key": key, "model": model.strip(), "proxy": proxy,
+            "api_key": key, "model": model, "models":models,
+            "legacy_model":(prev.get("legacy_model",prev["model"]) if prev and "models" in payload else model),
+            "proxy": proxy,
             "proxy_url": proxy_url, "reference_mode": ref,
             "negative": payload.get("negative") is True,
             "seed": payload.get("seed") is True,
@@ -240,21 +278,24 @@ def delete_service(svc, ident):
 
 
 def catalog(svc):
-    result = []
-    for s in list_services(svc):
-        result.append({
-            "id": s["id"], "name": f'{s["name"]}-[{s["model"]}]', "family": "api",
-            "type": "api", "available": bool(s["has_key"]),
-            "steps": 8, "max_side": 4096 if s["sizes"] in ("standard", "custom") else 1024,
-            "sizes": s["sizes"], "reference_mode": s["reference_mode"],
-            "negative": s["negative"], "seed": s["seed"],
-            "supports_steps": s["steps"], "model": s["model"],
-            "chat_confirm_each_call": s["chat_confirm_each_call"],
-            "upscale_available": False,  # native GPU/upscale worker not ported yet
-        })
+    result=[]
+    with _LOCK:
+        entries=_read(svc)
+        for entry in entries:
+            s=public(entry)
+            for model in service_models(entry):
+                result.append({
+                    "id":model_profile(entry,model),"service_id":entry["id"],
+                    "service_name":s["name"],"name":f'{s["name"]}-[{model}]',"family":"api",
+                    "type":"api","available":bool(s["has_key"]),
+                    "steps":8,"max_side":4096 if s["sizes"] in ("standard","custom") else 1024,
+                    "sizes":s["sizes"],"reference_mode":s["reference_mode"],
+                    "negative":s["negative"],"seed":s["seed"],"supports_steps":s["steps"],
+                    "model":model,"chat_confirm_each_call":s["chat_confirm_each_call"],
+                    "timeout_seconds":s["timeout_seconds"],
+                    "upscale_available":False,
+                })
     return result
-
-
 
 
 # OpenAI-compatible providers may expose both chat and image models from
@@ -279,7 +320,8 @@ def discover_models(svc, payload):
     if ident is not None:
         if not isinstance(ident, str) or not _IDENT.fullmatch(ident):
             raise ImageServiceError("invalid service ID")
-        existing = get(svc, ident)
+        with _LOCK:
+            existing = next((dict(e) for e in _read(svc) if e["id"]==ident),None)
         if existing is None:
             raise ImageServiceError("saved service not found")
     base = _url(payload.get("base_url"))
@@ -702,6 +744,11 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
         raise ImageServiceError("image API service not found")
     if not service.get("api_key"):
         raise ImageServiceError("image API key not configured")
+    override=req.get("strata_timeout_seconds")
+    if override is not None:
+        if type(override) is not int or not 30<=override<=1200:
+            raise ImageServiceError("API timeout must be between 30 and 1200 seconds")
+        service=dict(service,timeout_seconds=override)
     timeout_seconds = service.get("timeout_seconds", _READ_TIMEOUT)
     connect_timeout = service.get("connect_timeout_seconds", _CONNECT_TIMEOUT)
     prompt = req.get("prompt")
@@ -711,7 +758,7 @@ def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):
     if not isinstance(size, str) or not re.fullmatch(r"\d{3,4}x\d{3,4}", size):
         raise ImageServiceError("invalid image size")
     w, h = map(int, size.split("x"))
-    if not allowed_image_size(service["sizes"], w, h):
+    if not allowed_image_size("unified" if req.get("strata_resolution_mode") in ("fixed","first") else service["sizes"], w, h):
         raise ImageServiceError("size is not available for this API service")
     refs = select_references(req, service["reference_mode"])
     params = {"model": service["model"], "prompt": prompt}

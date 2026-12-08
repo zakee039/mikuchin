@@ -4,17 +4,50 @@
 (() => {
   const get = (id) => document.getElementById(id);
   const imageSizes = window.MikuchinImageSizes;
-  const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed", "auto_retry", "extra_prompt"];
+  const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed", "auto_retry", "extra_prompt", "timeout_seconds"];
   const ids = Object.fromEntries(fields.map(k => [k, `img-${k.replaceAll("_", "-")}`]));
   const standardPicker = get("img-standard-size");
   for (const item of imageSizes.standard)
     standardPicker.add(new Option(`${item.size.replace("x", "×")} · ${item.ratio} · ${item.note}`, item.size));
-  function currentSize() {
-    return imageSizes.dimensions(model(), {
-      width:get("img-width").value, height:get("img-height").value,
-      standard:get("img-standard-size").value,
-      customWidth:get("img-custom-width").value, customHeight:get("img-custom-height").value,
-    });
+  let fixedWidth="1024",fixedHeight="1024";
+  function currentSize(){
+    return imageSizes.studioDimensions(model(),get("img-resolution-mode").value,fixedWidth,fixedHeight,
+      references[0]?.dimensions,Number(get("img-resolution-long-edge").value));
+  }
+  function draftSize(){return currentSize()||imageSizes.studioDimensions(model(),"fixed",fixedWidth,fixedHeight)||{width:1024,height:1024,size:"1024x1024"};}
+  function syncDimensions(){
+    const selected=model(),mode=get("img-resolution-mode").value,source=references[0]?.dimensions;
+    const max=selected?.family==="api"?4096:Math.min(2048,Number(selected?.max_side||1024));
+    const size=currentSize(),longSide=source&&source.w>=source.h?"width":"height",busy=working||importingReferences;
+    for(const [dim,fixed] of [["width",fixedWidth],["height",fixedHeight]]){
+      const select=get("img-"+dim);
+      let entries;
+      if(mode==="fixed"){
+        const sides=imageSizes.fixedSidesFor(selected);
+        entries=sides.map(n=>{const actual=imageSizes.actualSide(n,selected);return {value:String(n),label:actual===n?String(n):n+" → "+actual,disabled:actual>max};});
+        updateOptions(select,entries);select.value=fixed;select.disabled=busy;
+      }else if(source&&dim===longSide){
+        entries=imageSizes.longEdges.map(n=>({value:String(n),label:String(n),disabled:!imageSizes.studioDimensions(selected,"first",fixedWidth,fixedHeight,source,n)}));
+        updateOptions(select,entries);select.value=get("img-resolution-long-edge").value;select.disabled=busy;
+      }else{
+        updateOptions(select,[{value:size?String(size[dim]):"",label:size?String(size[dim]):"—"}]);select.disabled=true;
+      }
+      select.classList.toggle("computed-dimension",mode==="first"&&(!source||dim!==longSide));
+      syncSelect(select);
+    }
+    syncSelect(get("img-resolution-mode"));
+    const hint=get("img-resolution-hint");hint.hidden=!!size;
+    hint.textContent=mode==="first"&&!source?"请上传第一张参考图以计算分辨率。":"当前尺寸超出模型范围，请选择其他档位。";
+    updateSubmitControls();
+  }
+  function inspectFirstImage(){
+    const item=references[0];if(!item||item.dimensions||item.readingDimensions)return;
+    item.readingDimensions=true;
+    const im=new Image();im.src=item.objectUrl;
+    im.decode().then(()=>{
+      item.dimensions={w:im.naturalWidth,h:im.naturalHeight};
+      if(references[0]===item){syncDimensions();if(get("img-resolution-mode").value==="first")saveDraft();}
+    }).catch(()=>{if(references[0]===item)syncDimensions();}).finally(()=>{item.readingDimensions=false;});
   }
   const language = () => document.documentElement.lang || "zh-CN";
   const tr = (zh, en, ja) => language() === "en-US" ? en : language() === "ja-JP" ? ja : zh;
@@ -50,24 +83,40 @@
   function syncSelect(select) {
     select.dispatchEvent(new Event("mikuchin-select-sync"));
   }
+  const groupId=m=>m?.service_id||(m?.family==="api"?m.id:"local");
+  const groupName=m=>m?.service_name||(m?.family==="api"?m.name:"本地模型");
+  function updateOptions(select,entries){
+    const old=[...select.options],same=old.length===entries.length&&entries.every((e,i)=>old[i].value===e.value&&old[i].textContent===e.label&&old[i].disabled===!!e.disabled);
+    if(!same)select.replaceChildren(...entries.map(e=>{const o=new Option(e.label,e.value);o.disabled=!!e.disabled;return o;}));
+  }
   function setCurrentModel(id) {
     current = id;
-    const select = get("img-model");
-    select.value = id;
-    syncSelect(select);
+    const selected=model(),service=get("img-service"),select=get("img-model");
+    const groups=new Map();
+    for(const m of catalog){
+      const key=groupId(m),previous=groups.get(key);
+      groups.set(key,{value:key,label:groupName(m),disabled:!(m.available||previous&&!previous.disabled)});
+    }
+    updateOptions(service,[...groups.values()]);
+    service.value=groupId(selected)||"";
+    updateOptions(select,catalog.filter(m=>groupId(m)===service.value).map(m=>({value:m.id,label:m.family==="api"?(m.model||m.name):m.name,disabled:!m.available})));
+    select.value=id;
+    syncSelect(service);syncSelect(select);
     updateSubmitControls();
   }
   function updateSubmitControls() {
     const busy = working || importingReferences;
-    get("img-go").disabled = busy || !catalog.find(item => item.id === current)?.available;
+    get("img-go").disabled = busy || !catalog.find(item => item.id === current)?.available || !currentSize();
     get("img-ref-file").disabled = busy;
     get("img-pick-reference").disabled = busy;
+    get("img-service").disabled=busy||!catalog.some(m=>m.available);
+    get("img-model").disabled=busy||!catalog.some(m=>m.available&&groupId(m)===get("img-service").value);
+    syncSelect(get("img-service"));syncSelect(get("img-model"));
   }
   const defaultSteps = (m) => Number(m?.steps || (m?.family === "sdxl" ? 28 : 8));
   function refreshLoras() {
     const select = get("img-lora");
     const supported = model()?.family === "qwen_turbo";
-    get("img-lora").closest(".img-lora-field").hidden = !supported;
     select.replaceChildren(new Option(tr("无", "None", "なし"), "none"));
     for (const item of loraCatalog) {
       if (item.family !== "qwen_turbo") continue;
@@ -79,21 +128,16 @@
     select.value = chosenLora;
     select.disabled = !supported;
     syncSelect(select);
-    get("img-lora-hint").textContent = !supported ?
-      tr("当前模型不支持 Qwen LoRA。", "Qwen LoRAs are not supported by this model.", "このモデルはQwen LoRAに対応していません。") :
-      tr("仅影响本页生图；LoRA 强度固定 1.0，Qwen Turbo 8 步效果可能因 LoRA 而异。",
-         "Images page only · LoRA strength 1.0 · Results may vary at Turbo's 8 steps.",
-         "画像ページ専用 · LoRA強度 1.0 · Turbo 8ステップでは効果が異なる場合があります。");
     store.set("image-lora", chosenLora);
   }
-  const pickFields = () => ({...Object.fromEntries(fields.map(k => [k, get(ids[k]).value])),retry_timeout:get("img-retry-timeout").checked});
-  const cleanDraft = d => Object.fromEntries(fields.map(k => [k, typeof d?.[k] === "string" ? d[k] : ""]));
+  const pickFields = () => ({...Object.fromEntries(fields.map(k => [k, get(ids[k]).value])),width:fixedWidth,height:fixedHeight,resolution_mode:get("img-resolution-mode").value,resolution_long_edge:get("img-resolution-long-edge").value,retry_timeout:get("img-retry-timeout").checked});
+  const cleanDraft = d => Object.fromEntries([...fields,"resolution_mode","resolution_long_edge"].map(k => [k, typeof d?.[k] === "string" ? d[k] : ""]));
   function saveDraft() {
-    if (!current) return;
+    if (!current||suspendDraft) return;
     drafts[current] = pickFields();
     store.set(draftKey, drafts);
     store.set("image-profile", current);
-    if (draftReady && !suspendDraft) {
+    if (draftReady) {
       initialDraftRestored = true;
       formRevision++;
       scheduleDraftSave();
@@ -105,51 +149,44 @@
     const inherited = origin ? cleanDraft(origin) : {};
     const values = existing ? cleanDraft(existing) : {
       positive: inherited.positive || "", negative: inherited.negative || "",
-      height: inherited.height || "768", width: inherited.width || "768",
+      height: inherited.height || "1024", width: inherited.width || "1024",
       standard_size: inherited.standard_size || "", custom_width: inherited.custom_width || "",
       custom_height: inherited.custom_height || "",
-      upscale: selected?.family === "api" ? "off" : inherited.upscale || "auto",
+      upscale: inherited.upscale === "4x" ? "4x" : "off",
+      timeout_seconds: String(selected?.timeout_seconds||300),
       steps: String(defaultSteps(selected)), seed: inherited.seed || "", auto_retry: inherited.auto_retry || "0",
       extra_prompt: inherited.extra_prompt || "",
     };
-    const pack = imageSizes.pack(selected);
-    const dims = pack === "square" ? ["1024"] : imageSizes.local.map(String);
-    // Preserve the original persisted WIDTHxHEIGHT before narrowing the
-    // now-hidden local dropdowns. Older API drafts used those two fields.
-    const legacySize = `${values.width}x${values.height}`;
-    const previousWidth = values.width, previousHeight = values.height;
-    // Older drafts without independent dimensions (or an invalid selection)
-    // should not leave either dimension blank and submit an invalid size.
-    for (const dim of ["height","width"]) {
-      if (!dims.includes(values[dim])) values[dim] = pack === "square" || pack === "standard" || pack === "custom" ? "1024" : "768";
-    }
-    if (!imageSizes.isStandard(values.standard_size))
-      values.standard_size = imageSizes.isStandard(legacySize) ? legacySize : "1024x1024";
-    values.custom_width = String(imageSizes.nearest16(values.custom_width || previousWidth || inherited.width || 1024));
-    values.custom_height = String(imageSizes.nearest16(values.custom_height || previousHeight || inherited.height || 1024));
-    if (!["auto","off","4x"].includes(values.upscale)) values.upscale = "auto";
-    if (selected?.family === "api" && (values.upscale !== "4x" || selected.upscale_available === false)) values.upscale = "off";
+    const oldSize=imageSizes.dimensions(selected,{width:values.width,height:values.height,standard:values.standard_size,customWidth:values.custom_width,customHeight:values.custom_height});
+    const max=selected?.family==="api"?4096:Math.min(2048,Number(selected?.max_side||1024));
+    function validFixed(v){const sides=imageSizes.fixedSidesFor(selected).filter(n=>imageSizes.actualSide(n,selected)<=max);const n=Number(v);return String(sides.reduce((a,b)=>Math.abs(b-n)<Math.abs(a-n)?b:a,sides[0]||960));}
+    fixedWidth=validFixed(values.resolution_mode?values.width:oldSize.width);
+    fixedHeight=validFixed(values.resolution_mode?values.height:oldSize.height);
+    get("img-resolution-mode").value=(values.resolution_mode||inherited.resolution_mode)==="first"?"first":"fixed";
+    const tier=Number(values.resolution_long_edge||inherited.resolution_long_edge);
+    get("img-resolution-long-edge").value=String(imageSizes.longEdges.includes(tier)?tier:1024);
+    values.width=fixedWidth;values.height=fixedHeight;
+    values.upscale=values.upscale==="4x"?"4x":"off";
+    if(!Number.isInteger(Number(values.timeout_seconds))||Number(values.timeout_seconds)<30||Number(values.timeout_seconds)>1200)
+      values.timeout_seconds=String(selected?.timeout_seconds||300);
     if (!values.steps) values.steps = String(defaultSteps(selected));
     if (!["0","3","5","10","20"].includes(values.auto_retry)) values.auto_retry = "0";
     for (const k of fields) get(ids[k]).value = values[k];
+    if(values.extra_prompt?.trim()){
+      const main=get(usesPromptPair(selected)?"img-positive":"img-natural");
+      if(!main.value.includes(values.extra_prompt.trim()))main.value=[main.value.trim(),values.extra_prompt.trim()].filter(Boolean).join("\n\n");
+      get("img-extra-prompt").value="";
+      if(existing){existing.extra_prompt="";existing.positive=get("img-positive").value;store.set(draftKey,drafts);}
+      store.set("image-natural",get("img-natural").value);
+    }
     syncSelect(get("img-auto-retry"));
     get("img-retry-timeout").checked = Boolean(existing?.retry_timeout ?? origin?.retry_timeout);
     get("img-retry-timeout").disabled = values.auto_retry === "0";
-    for (const dim of ["width","height"])
-      get(`img-${dim}`).closest(`.img-${dim}-field`).hidden = pack === "standard" || pack === "custom";
-    get("img-standard-size").closest(".img-standard-field").hidden = pack !== "standard";
-    for (const dim of ["width","height"])
-      get(`img-custom-${dim}`).closest(".img-custom-field").hidden = pack !== "custom";
-    for (const dim of ["height","width"]) {
-      const select = get(ids[dim]);
-      for (const opt of select.options) opt.disabled = !dims.includes(opt.value) || Number(opt.value) > Number(selected?.max_side || 2048);
-      if (select.selectedOptions[0]?.disabled) select.value = dims.includes("768") ? "768" : dims[0];
-      select.dispatchEvent(new Event("change", {bubbles:true}));
-    }
-    get("img-upscale").dispatchEvent(new Event("change", {bubbles:true}));
+    syncDimensions();
+    syncSelect(get("img-upscale"));
     // If a new model had no draft, keep the current positive/negative verbatim
     // until the user explicitly requests re-adaptation.
-    sourceModel = (!existing && origin && (origin.positive || origin.negative)) ?
+    sourceModel = (origin && (origin.positive || origin.negative)) ?
       originName || "前一个模型" : null;
     const note = get("img-adapt-note");
     const adapt = get("img-adapt");
@@ -158,7 +195,7 @@
       `已保留来自 ${sourceModel} 的 Prompt；可以直接生成，也可以点击「适配当前模型」。旧模型草稿不受影响。`,
       `Prompts retained from ${sourceModel}. You can generate as-is or adapt them to this model. The original draft is intact.`,
       `${sourceModel} のプロンプトを保持しています。そのまま生成するか、このモデル用に最適化できます。元の下書きは変更しません。`);
-    if (!existing) saveDraft();
+
     const showPair = usesPromptPair(selected);
     get("img-prompt-pair").hidden = !showPair;
     get("img-negative-hint").hidden = true;
@@ -167,31 +204,32 @@
     get("img-parse").hidden = !showPair;
     syncSelect(get("img-standard-size"));
     const isApi = selected?.family === "api";
-    get("img-upscale").disabled = isApi;
-    get("img-upscale").closest(".img-upscale-local-field").hidden = isApi;
-    get("img-api-upscale").closest(".img-upscale-api-field").hidden = !isApi;
-    get("img-api-upscale").disabled = isApi && selected.upscale_available === false;
-    get("img-api-upscale").checked = isApi && values.upscale === "4x";
-    get("img-lora-hint").hidden = selected?.family === "api";
-    get("img-steps").closest(".img-steps-field").hidden = selected?.family === "api" && !selected.supports_steps;
-    get("img-seed").closest(".img-seed-field").hidden = selected?.family === "api" && !selected.seed;
+    get("img-upscale").disabled = false;
+    get("img-timeout-seconds").disabled=!isApi;
+    for(const field of document.querySelectorAll(".img-local-parameter"))field.hidden=isApi;
+    get("img-steps").disabled=isApi&&!selected.supports_steps;
+    get("img-seed").disabled=isApi&&!selected.seed;
     refreshLoras();
     refreshReferenceHint();
   }
   function selectModel(id) {
-    if (id === current) return;
-    if (!catalog.some(item => item.id === id && item.available)) {
+    if (id === current) {setCurrentModel(id);return;}
+    if (working||importingReferences||!catalog.some(item => item.id === id && item.available)) {
       setCurrentModel(current);
       return;
     }
-    const old = pickFields();
-    const oldName = model()?.name || "前一个模型";
-    suspendDraft = true;
+    const old=pickFields(),oldName=model()?.name||"前一个模型";
     saveDraft();
-    setCurrentModel(id);
-    store.set("image-profile", id);
-    loadDraft(id, old, oldName);
-    suspendDraft = false;
+    const target=catalog.find(m=>m.id===id);
+    suspendDraft=true;
+    try{
+      const inherited=cleanDraft(old);
+      const previous=drafts[id]||{};
+      drafts[id]={...previous,...inherited,steps:String(defaultSteps(target)),timeout_seconds:String(target.timeout_seconds||300),retry_timeout:old.retry_timeout};
+      setCurrentModel(id);
+      loadDraft(id,old,oldName);
+    }finally{suspendDraft=false;}
+    formRevision++;
     saveDraft();
   }
   async function refresh() {
@@ -207,26 +245,22 @@
       const data = await r.json();
       if(request.signal.aborted || modelListRequest!==request)return;
       if (!Array.isArray(data.models) || !data.models.length) throw Error("No image models configured");
-      if (catalog.length) { suspendDraft = true;saveDraft();suspendDraft = false; }
+      const prior=current,old=catalog.length?pickFields():drafts[current]||null;
+      if(old){drafts[prior]=old;store.set(draftKey,drafts);}
       catalog = data.models;
       loraCatalog = Array.isArray(data.loras) ? data.loras : [];
-      select.replaceChildren();
-      for (const item of catalog) {
-        const opt = new Option(item.name + (item.available ? "" : " · 文件缺失"), item.id);
-        opt.disabled = !item.available;
-        select.add(opt);
-      }
       const next = catalog.find(m => m.id === current && m.available) || catalog.find(m => m.available);
-      select.disabled = !next;
       if (!next) {
-        updateSubmitControls();
+        setCurrentModel(catalog.find(m=>m.id===current)?.id||catalog[0].id);
         get("img-hint").textContent = "未发现可用生图模型";
         return;
       }
-      setCurrentModel(next.id);
-      suspendDraft = true;
-      loadDraft(current);
-      suspendDraft = false;
+      suspendDraft=true;
+      try{
+        if(prior!==next.id&&old){drafts[next.id]={...old,steps:String(defaultSteps(next)),timeout_seconds:String(next.timeout_seconds||300)};}
+        setCurrentModel(next.id);
+        loadDraft(current);
+      }finally{suspendDraft=false;}
       draftReady = true;
       void tryRestoreDraft();
       if (!working) get("img-hint").textContent = model()?.family === "api" ? "API 服务已就绪" : "每次仅生成一张图片；生成图像与聊天请求会相互等待。";
@@ -262,6 +296,7 @@
       badge.className = "img-ref-count"; badge.textContent = String(index + 1);
       const name = document.createElement("span");
       name.className = "img-ref-name"; name.textContent = item.name;
+      if(item.materialPrompt){name.title=item.materialPrompt;tile.title=item.materialPrompt;}
       const buttons = document.createElement("div");
       buttons.className = "img-ref-buttons";
       const move = document.createElement("button");
@@ -290,13 +325,22 @@
     btn.hidden = !reference || allowed > 0 || !health.images;
     btn.disabled = working;
     renderReferences();
+    inspectFirstImage();syncDimensions();
   }
 
-  get("img-model").onchange = e => selectModel(e.target.value);
-  get("img-api-upscale").onchange = e => {
-    get("img-upscale").value = e.target.checked ? "4x" : "off";
-    saveDraft();
+  get("img-service").onchange=e=>{
+    const first=catalog.find(m=>groupId(m)===e.target.value&&m.available);
+    if(first)selectModel(first.id);else setCurrentModel(current);
   };
+  get("img-model").onchange=e=>selectModel(e.target.value);
+  get("img-resolution-mode").onchange=()=>{inspectFirstImage();syncDimensions();saveDraft();};
+  for(const dim of ["width","height"]){
+    get("img-"+dim).onchange=e=>{
+      if(get("img-resolution-mode").value==="fixed"){if(dim==="width")fixedWidth=e.target.value;else fixedHeight=e.target.value;}
+      else get("img-resolution-long-edge").value=e.target.value;
+      syncDimensions();saveDraft();
+    };
+  }
   get("img-lora").onchange = e => {
     chosenLora = e.target.value;
     store.set("image-lora", chosenLora);
@@ -357,7 +401,7 @@
       await importReferences(picked);
     } finally {
       importingReferences = false;
-      updateSubmitControls();
+      syncDimensions();
     }
   };
   get("img-ref-clear").onclick = () => {
@@ -366,25 +410,21 @@
   };
 
   get("img-clear").onclick = () => {
-    if (working) return;
-    // Reset every editable input/selection, the reference image, and persisted
-    // per-model drafts. Already generated results are not deleted.
-    for (const key of Object.keys(drafts)) delete drafts[key];
-    store.set(draftKey, {});
-    get("img-natural").value = "";
-    get("img-extra-prompt").value = "";
-    store.set("image-natural", "");
-    get("img-ref-clear").click();
-    chosenLora = "none";
-    store.set("image-lora", "none");
-    const first = catalog.find(item => item.available);
-    if (first) {
-      setCurrentModel(first.id);
-    }
-    sourceModel = null;
-    loadDraft(current);
-    get("img-adapt-note").hidden = get("img-adapt").hidden = true;
-    get("img-hint").textContent = "输入描述后可以生成新图片。";
+    if(working||importingReferences)return;
+    suspendDraft=true;
+    try{
+      for(const key of Object.keys(drafts))delete drafts[key];
+      store.set(draftKey,{});
+      get("img-natural").value="";get("img-extra-prompt").value="";store.set("image-natural","");
+      resetReferenceObjects();
+      chosenLora="none";store.set("image-lora","none");
+      const first=catalog.find(item=>item.available);
+      if(first)setCurrentModel(first.id);
+      sourceModel=null;loadDraft(current);
+      get("img-adapt-note").hidden=get("img-adapt").hidden=true;
+    }finally{suspendDraft=false;}
+    saveDraft();
+    get("img-hint").textContent="输入描述后可以生成新图片。";
     get("img-natural").focus();
   };
 
@@ -506,15 +546,19 @@
     const selected = model();
     const positive = usesPromptPair(selected) ? get("img-positive").value : "";
     const natural = get("img-natural").value;
+    const materialPrompt=activeReferences().map(item=>item.materialPrompt||"").filter(Boolean).join("\n");
     const request = {
-      prompt: [positive.trim() || natural.trim(), get("img-extra-prompt").value.trim()].filter(Boolean).join("\n\n"),
+      prompt: [positive.trim() || natural.trim(), get("img-extra-prompt").value.trim(),materialPrompt].filter(Boolean).join("\n\n"),
       extra_prompt: get("img-extra-prompt").value,
       positive_prompt: positive,
       natural_prompt: natural,
       negative_prompt: usesPromptPair(selected) ? get("img-negative").value : "",
-      size: currentSize().size,
-      steps: Number(get("img-steps").value) || defaultSteps(selected),
+      size: draftSize().size,
+      strata_resolution_mode:get("img-resolution-mode").value,
+      strata_resolution_long_edge:Number(get("img-resolution-long-edge").value),
+      ...(selected?.family==="api"?{}:{steps:Number(get("img-steps").value)||defaultSteps(selected)}),
       strata_upscale: get("img-upscale").value,
+      ...(selected?.family==="api"?{strata_timeout_seconds:Number(get("img-timeout-seconds").value)||Number(selected.timeout_seconds||300)}:{}),
       ...(Number(get("img-auto-retry").value) > 0 ? {
         strata_auto_retry: Number(get("img-auto-retry").value),
         strata_retry_timeout: get("img-retry-timeout").checked
@@ -523,11 +567,11 @@
       strata_reference_mode: referenceMode(),
       response_format:"url",
       strata_reference_assets: activeReferences().map(item => item.assetId ?
-        {id:item.assetId,name:item.name} : {data_url:item.url,name:item.name}),
+        {id:item.assetId,name:item.name,material_prompt:item.materialPrompt||""} : {data_url:item.url,name:item.name,material_prompt:item.materialPrompt||""}),
     };
     if (chosenLora !== "none" && selected?.family === "qwen_turbo")
       request.strata_lora_id = chosenLora;
-    if (get("img-seed").value !== "") request.seed = Number(get("img-seed").value);
+    if (selected?.family!=="api" && get("img-seed").value !== "") request.seed = Number(get("img-seed").value);
     if (referenceMode() === "img2img") request.strata_denoise_strength = 0.65;
     return request;
   }
@@ -548,7 +592,7 @@
       taskRecords.set(provisionalDraftId, {id:provisionalDraftId,kind:"generate",
         state:"draft",phase:"正在保存草稿…",created:now,updated:now,
         prompt_summary:formRequest().prompt.slice(0,180),
-        profile_id:current,requested_size:currentSize().size});
+        profile_id:current,requested_size:draftSize().size});
       renderTaskRows();
     }
     if (draftTimer !== null) clearTimeout(draftTimer);
@@ -610,7 +654,8 @@
       reader.onerror=()=>reject(Error("参考图读取失败"));
       reader.readAsDataURL(blob);
     });
-    return {assetId:asset.id,name:asset.name,url,objectUrl:URL.createObjectURL(blob)};
+    const materialPrompt=asset.material_prompt|| (asset.prompt?(({pose:"姿势参考",costume:"服装参考",portrait:"人像参考"}[asset.type]||"素材参考")+"："+asset.prompt):"");
+    return {assetId:asset.id,name:asset.name,url,objectUrl:URL.createObjectURL(blob),materialPrompt};
   }
 
   async function loadTaskForm(job, restoreFromServer=true) {
@@ -632,23 +677,31 @@
     }
     suspendDraft=true;
     try {
-      const target = catalog.find(x => x.id === req.strata_image_profile);
-      if (!target) throw Error("原生图服务已不在当前配置中，无法完整恢复该任务");
+      const originalTarget=catalog.find(x=>x.id===req.strata_image_profile&&x.available);
+      const target=originalTarget||catalog.find(x=>x.id===current&&x.available)||catalog.find(x=>x.available);
+      if(!target)throw Error("暂无可用生图服务，请先配置服务");
+      if(!originalTarget)toast("warn","原服务或模型不可用","已恢复草稿内容，请确认新服务和模型后再生成。");
       setCurrentModel(target.id);
       const match = /^(\d+)x(\d+)$/.exec(req.size || "");
       drafts[current] = {
         positive:req.positive_prompt ?? req.prompt ?? "", negative:req.negative_prompt || "",
-        extra_prompt:req.extra_prompt || "",
-        width:match?.[1] || "768", height:match?.[2] || "768",
+        extra_prompt:"",
+        width:match?.[1] || "1024", height:match?.[2] || "1024",
+        resolution_mode:req.strata_resolution_mode||"fixed",resolution_long_edge:String(req.strata_resolution_long_edge||1024),
         standard_size:imageSizes.isStandard(req.size) ? req.size : "1024x1024",
         custom_width:match?.[1] || "1024", custom_height:match?.[2] || "1024",
         upscale:req.strata_upscale || "off",steps:String(req.steps ?? defaultSteps(model())),
         seed:req.seed == null ? "" : String(req.seed),
         auto_retry:String(req.strata_auto_retry || 0), retry_timeout:Boolean(req.strata_retry_timeout),
+        timeout_seconds:String(req.strata_timeout_seconds||target.timeout_seconds||300),
       };
       chosenLora=req.strata_lora_id || "none";
       loadDraft(current);
       get("img-natural").value=usesPromptPair(target) ? (req.natural_prompt || "") : (req.extra_prompt!==undefined ? (req.natural_prompt ?? "") : (req.natural_prompt || req.prompt || req.positive_prompt || ""));
+      if(req.extra_prompt?.trim()){
+        const main=get(usesPromptPair(target)?"img-positive":"img-natural");
+        main.value=[main.value.trim(),req.extra_prompt.trim()].filter(Boolean).join("\n\n");
+      }
       store.set("image-natural",get("img-natural").value);
       resetReferenceObjects();
       references=loaded;
@@ -762,7 +815,7 @@
     prev.hidden=next.hidden=assets.length<2;prev.disabled=index===0;next.disabled=index===assets.length-1;
     status.hidden=false;status.textContent="正在加载参考图…";
     const current=()=>seq===viewerSequence&&referenceViewer&&imageViewer.open;
-    if(asset.objectUrl&&asset.objectUrl.startsWith("blob:")){
+    if(typeof asset.objectUrl==="string"&&(asset.objectUrl.startsWith("blob:")||/^data:image\/(?:png|jpeg|webp);base64,/i.test(asset.objectUrl))){
       viewerImage.src=asset.objectUrl;status.hidden=true;return;
     }
     const path=referencePath(asset);
@@ -1219,17 +1272,19 @@
       toast("warn", "生图模型未就绪", "请选择一个可用的生图服务后再提交。");
       return;
     }
+    const timeout=Number(get("img-timeout-seconds").value);
+    if(model()?.family==="api"&&(!Number.isInteger(timeout)||timeout<30||timeout>1200)){
+      toast("warn","超时设置错误","请输入 30–1200 秒。");return;
+    }
+    if(!currentSize()){toast("warn","分辨率未就绪","请上传首图或选择有效的尺寸。");return;}
     const prompt = formRequest().prompt;
     if (!prompt) {
       toast("warn", "没有生图描述", "请先填写 Positive Prompt 或自然语言描述。");
       return;
     }
-    if(get("img-extra-prompt").value.trim() && references.length>activeReferences().length){
-      toast("warn","参考图数量超出当前模型限制","请移除多余的参考图或切换模型，并确认额外提示词。");
-      return;
-    }
+
     const steps = Number(get("img-steps").value);
-    if (!Number.isInteger(steps) || steps < 1 || steps > 100) {
+    if (model()?.family!=="api" && (!Number.isInteger(steps) || steps < 1 || steps > 100)) {
       toast("warn", "步数错误", "步数必须在 1～100 之间。");
       return;
     }
@@ -1281,20 +1336,17 @@
         const results=await Promise.allSettled(data.assets.map(referenceFromAsset));
         loaded=results.filter(x=>x.status==="fulfilled").map(x=>x.value);
         if(loaded.length!==ids.length || current!==selectedModel || formRevision!==selectedRevision || ids.length>this.referenceSlots())throw Error("草稿已改变或参考图读取失败，请重新选择。");
-        const text=data.assets.map(x=>({pose:"姿势参考",costume:"服装参考",portrait:"人像参考"}[x.type]||"素材参考")+"："+x.prompt).join("\n");
-        const extra=get("img-extra-prompt");
-        const combined=[extra.value.trim(),text].filter(Boolean).join("\n");
-        if(combined.length>3000)throw Error("额外提示词超出长度限制，请先缩短。");
+        const total=[...references,...loaded].map(x=>x.materialPrompt||"").filter(Boolean).join("\n");
+        if(total.length>3000)throw Error("素材提示词总长度超出限制，请减少素材。");
         references.push(...loaded);
         loaded=[];
         reference=references[0]||null;
-        extra.value=combined;
         refreshReferenceHint();
         saveDraft();
       } finally {
         for(const item of loaded)URL.revokeObjectURL(item.objectUrl);
         importingReferences=false;
-        updateSubmitControls();
+        syncDimensions();
       }
     },
     deactivate(){

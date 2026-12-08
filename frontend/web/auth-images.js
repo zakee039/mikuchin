@@ -3,7 +3,7 @@
 // be stored in the opt-in identity-scoped IndexedDB cache.
 "use strict";
 (() => {
-  const allowed = /^(?:v1\/images\/files\/[a-f0-9]{32}\.png|v1\/mikuchin\/gallery\/thumb\/[a-f0-9]{32}|v1\/mikuchin\/image-job-reference\/[a-f0-9]{64}|v1\/mikuchin\/reference-library\/(?:thumb|image)\/[a-f0-9]{32}|v1\/mikuchin\/video-jobs\/(?:reference|last-frame)\/[a-f0-9]{32})$/;
+  const allowed = /^(?:v1\/images\/files\/[a-f0-9]{32}\.png|v1\/mikuchin\/gallery\/thumb\/[a-f0-9]{32}|v1\/mikuchin\/image-job-reference\/[a-f0-9]{64}|v1\/mikuchin\/reference-library\/(?:thumb|image)\/[a-f0-9]{32}|v1\/mikuchin\/video-jobs\/(?:reference|last-frame|ref-[1-9])\/[a-f0-9]{32})$/;
   const active = new WeakMap();
   const attached = new Set();
   const cache = new Map();

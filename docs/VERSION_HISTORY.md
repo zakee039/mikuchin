@@ -4,6 +4,7 @@
 
 | GitHub Release | 日期（UTC） | 主程序 | Windows Launcher | Android / versionCode | 内容 |
 |---|---|---|---|---|---|
+| `v0.7.1` (source tag; no Release) | 2026-12-08 | **0.7.1** | **0.7.1** | **0.7.1 / 701** | Media Studio refinement and ordered video drafts. |
 | `v0.7.0` (source tag; no Release) | 2026-12-08 | **0.7.0** | **0.7.0** | **0.7.0 / 700** | Native video studio, asynchronous image API and character reference tools. |
 | `v0.6.0` | 2026-12-08 | **0.6.0** | **0.6.0** | **0.6.0 / 600** | Native reference library, four bundled Miku style portraits, themed category selection, and v0.5.9 cache/gallery improvements. |
 | `v0.5.9` (source tag; no Release) | 2026-12-07 | **0.5.9** | **0.5.9** | **0.5.9 / 509** | Gallery provenance, adaptive pagination, persistent image caches, reference viewer and failed-task replacement. |
