@@ -1,0 +1,7 @@
+# Local image completion feedback — 2026-12-08
+
+- Product remains 0.7.1, official engine v0.2.20-poly.12, upstream source unchanged.
+- Native image completion now reads the live official /health images boolean. Local vision-capable models receive the actual generated image and same-session context; explicitly text-only models receive a text success event, without historical image payloads or fabricated visual details. Unknown capability fails closed. Existing online provider routing is unchanged.
+- Qwen4 local registered config now uses its existing matching BF16 mmproj and strata-vision CPU reader (10 threads, max 300 visual tokens). Original registered and active configurations backed up in user/recovery-backups/qwen4-vision-20261208-222246.
+- Nine targeted feedback tests pass. Real isolated CPU encoder test on a synthetic red rectangle and blue circle returned READY 2048 own and OK 96 12 8 3075, produced 786452 bytes, and exited 0. This verifies encoding, not semantic LLM response or end-to-end paid image generation.
+- Supervisor safe same-model switch succeeded; official log reports images on, 8192 context. Gateway and Worker safe reload succeeded after initial busy gate rejection. No paid image request was issued. Full Gateway regression: 254 tests passed in 108.624 s after increasing the test timeout. Qwen4 local configuration remains under the git-ignored user directory.

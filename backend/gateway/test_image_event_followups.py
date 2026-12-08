@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from PIL import Image
 
 from backend.gateway.chat_turn_service import TurnCoordinator
 from backend.gateway.chat_turns import ChatTurnStore
@@ -126,6 +127,67 @@ class ImageEventFollowupTests(unittest.TestCase):
         self.assertEqual(model.call_count,1)
         self.assertIn("没有自动",done["text"])
         self.assertEqual(self.jobs.submissions,0)
+
+    def _prepare_vision(self):
+        self.c._active_visions={TURN}
+        ident="d"*32
+        target=self.jobs.root/"generated-images"
+        target.mkdir()
+        Image.new("RGB",(64,64),"red").save(target/(ident+".png"))
+        self.jobs.job.update(state="succeeded",result={"image_file":ident+".png"})
+        self.store.transition(SESSION,TURN,"running","vision_running")
+
+    def test_local_text_only_completion_preserves_context_without_images(self):
+        self._prepare_vision()
+        response={"choices":[{"finish_reason":"stop","message":{"content":"画好了，但我无法直接查看成品，你看看。"}}]}
+        with patch.object(self.c,"_local_vision_available",return_value=False),patch.object(self.c,"_chat_complete",return_value=response) as model:
+            self.c._vision(SESSION,TURN)
+        payload=model.call_args.args[0]
+        self.assertEqual(self.store.get(SESSION,TURN)["state"],"vision_done")
+        self.assertNotIn("image_url",str(payload))
+        self.assertIn("No visual inspection",str(payload))
+        self.assertIn("背景也用柔和的蓝色",str(payload))
+        self.assertEqual(payload["tool_choice"],"none")
+        self.assertEqual(payload["reasoning_effort"],"none")
+        self.assertEqual(self.jobs.submissions,0)
+        self.assertEqual(self.c._active_visions,set())
+        history=[{"role":"user","content":[{"type":"text","text":"keep"},{"type":"image_url","image_url":{"url":"secret"}}]}]
+        clean=self.c._text_only_messages(history)
+        self.assertIn("keep",str(clean))
+        self.assertNotIn("secret",str(clean))
+        self.assertIn("secret",str(history))
+
+    def test_local_visual_completion_attaches_real_image(self):
+        self._prepare_vision()
+        response={"choices":[{"finish_reason":"stop","message":{"content":"画好了。"}}]}
+        with patch.object(self.c,"_local_vision_available",return_value=True),patch.object(self.c,"_chat_complete",return_value=response) as model:
+            self.c._vision(SESSION,TURN)
+        self.assertEqual(self.store.get(SESSION,TURN)["state"],"vision_done")
+        self.assertIn("data:image/jpeg;base64,",str(model.call_args.args[0]))
+        self.assertEqual(self.jobs.submissions,0)
+
+    def test_local_unknown_vision_does_not_guess_or_retry(self):
+        self._prepare_vision()
+        with patch.object(self.c,"_local_vision_available",side_effect=ValueError("unknown")),patch.object(self.c,"_chat_complete") as model:
+            self.c._vision(SESSION,TURN)
+        model.assert_not_called()
+        self.assertEqual(self.store.get(SESSION,TURN)["state"],"vision_failed")
+        self.assertEqual(self.jobs.submissions,0)
+
+    def test_live_vision_capability_requires_explicit_boolean(self):
+        self.c.server.upstream_host="127.0.0.1"
+        self.c.server.upstream_port=1234
+        self.c.server.upstream_key="test"
+        with patch("backend.gateway.chat_turn_service.http.client.HTTPConnection") as factory:
+            conn=factory.return_value
+            resp=conn.getresponse.return_value
+            resp.status=200
+            for flag in (True,False):
+                resp.read.return_value=json.dumps({"images":flag}).encode()
+                self.assertIs(self.c._local_vision_available(),flag)
+            resp.read.return_value=b'{}'
+            with self.assertRaises(ValueError): self.c._local_vision_available()
+            self.assertTrue(conn.close.called)
 
     def test_restart_does_not_retry_uncertain_followup(self):
         self.store.begin_start_reply(SESSION,TURN)

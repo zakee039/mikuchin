@@ -84,6 +84,40 @@ class TurnCoordinator:
                 response_bytes=len(data) if status==200 else 0,
                 outcome="completed" if status==200 else "upstream_error")
 
+    def _local_vision_available(self):
+        """Read live engine capability, not the registered or cached config."""
+        conn=http.client.HTTPConnection(self.server.upstream_host,self.server.upstream_port,timeout=3)
+        try:
+            conn.request("GET","/health",headers={"Authorization":"Bearer "+self.server.upstream_key})
+            response=conn.getresponse()
+            raw=response.read(32769)
+            if response.status!=200 or len(raw)>32768:
+                raise ValueError("Local model health unavailable")
+            health=json.loads(raw)
+            if not isinstance(health,dict) or type(health.get("images")) is not bool:
+                raise ValueError("Local vision capability unknown")
+            return health["images"]
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _text_only_messages(messages):
+        """Retain textual history without sending images to a text-only model."""
+        result=[]
+        for message in messages:
+            content=message.get("content")
+            if isinstance(content,list):
+                parts=[]
+                for part in content:
+                    if isinstance(part,dict):
+                        if part.get("type")=="text":
+                            parts.append(str(part.get("text","")))
+                        elif part.get("type")=="image_url":
+                            parts.append("[Image omitted: not visually inspected]")
+                message={**message,"content":" ".join(parts)}
+            result.append(message)
+        return result
+
     def _official_stream(self,payload,on_delta,timeout=240):
         """Stream the real reasoning/text while safely assembling tool calls.
 
@@ -516,27 +550,34 @@ class TurnCoordinator:
             filename=result.get("image_file") if isinstance(result,dict) else None
             if not isinstance(filename,str) or not IMAGE_NAME.fullmatch(filename):
                 raise ValueError("No generated image exists for this turn")
-            raw=gallery._file(self.server.image_jobs,filename[:-4]).read_bytes()
-            if len(raw)>25*1024*1024: raise ValueError("Image too large for vision")
-            with Image.open(io.BytesIO(raw)) as picture:
-                picture=picture.convert("RGB")
-                picture.thumbnail((768,768))
-                out=io.BytesIO()
-                picture.save(out,format="JPEG",quality=78)
-            image="data:image/jpeg;base64,"+base64.b64encode(out.getvalue()).decode("ascii")
+            path=gallery._file(self.server.image_jobs,filename[:-4])
+            if not path.is_file():
+                raise ValueError("Generated image missing")
             saved=json.loads(row["request_json"])
             original=json.loads(row["decision_json"])
             ref=saved.get("_chat_provider")
             if ref and not chat_providers.resolve(self.store.path.parent,ref)["vision"]:
                 self.store.transition(session,turn,"vision_running","vision_done",text="图片已生成。当前聊天模型未启用视觉理解，请直接查看图片。")
                 return
+            visual=True if ref else self._local_vision_available()
+            image=None
+            if visual:
+                if path.stat().st_size>25*1024*1024: raise ValueError("Image too large for vision")
+                raw=path.read_bytes()
+                with Image.open(io.BytesIO(raw)) as picture:
+                    picture=picture.convert("RGB")
+                    picture.thumbnail((768,768))
+                    out=io.BytesIO()
+                    picture.save(out,format="JPEG",quality=78)
+                image="data:image/jpeg;base64,"+base64.b64encode(out.getvalue()).decode("ascii")
             context=list(saved["messages"][-40:])
             context.append({"role":"assistant","content":"",
                 "tool_calls":[{"id":original["tool_call_id"],"type":"function",
                     "function":{"name":original["name"],"arguments":
                         json.dumps(original["arguments"],ensure_ascii=False)}}]})
             context.append({"role":"tool","tool_call_id":original["tool_call_id"],
-                            "content":"Image generation succeeded. The attached image is the result."})
+                            "content":("Image generation succeeded. The attached image is the result." if visual else
+                                       "Image generation succeeded. The output file exists. No visual inspection was performed.")})
             # Wait for any already-streaming answer in this session first.
             # Then load the freshest settled messages before visual feedback.
             with self._session_decision_lock(session):
@@ -558,18 +599,28 @@ class TurnCoordinator:
                                 context.append({"role":role,"content":text})
                 except (AttributeError,KeyError,LookupError,ValueError,TypeError,sqlite3.Error):
                     LOG.debug("No additional settled session messages available for vision tail")
-                context.append({"role":"user","content":[
-                    {"type":"text","text":(
-                        "The image job you started for the user has now FINISHED. This is the actual "
-                        "result, not a new user request. Using the user's original image request and "
-                        "the most recent conversation, write a warm, natural completion message "
-                        "addressed directly to the user (in the user's language). In Chinese start "
-                        "naturally like '画好了，你看看！' then describe one or two specific details "
-                        "actually visible in this image and how they relate to the requested subject "
-                        "or style. If the user has since discussed changes, acknowledge that context "
-                        "without falsely claiming those changes were applied. Avoid generic flattery, "
-                        "invisible details, and new tool calls. Keep it brief, up to 150 Chinese chars.")},
-                    {"type":"image_url","image_url":{"url":image}}]})
+                if visual:
+                    context.append({"role":"user","content":[
+                        {"type":"text","text":(
+                            "The image job you started for the user has now FINISHED. This is the actual "
+                            "result, not a new user request. Using the user's original image request and "
+                            "the most recent conversation, write a warm, natural completion message "
+                            "addressed directly to the user (in the user's language). In Chinese start "
+                            "naturally like '画好了，你看看！' then describe one or two specific details "
+                            "actually visible in this image and how they relate to the requested subject "
+                            "or style. If the user has since discussed changes, acknowledge that context "
+                            "without falsely claiming those changes were applied. Avoid generic flattery, "
+                            "invisible details, and new tool calls. Keep it brief, up to 150 Chinese chars.")},
+                        {"type":"image_url","image_url":{"url":image}}]})
+                else:
+                    context=self._text_only_messages(context)
+                    context.append({"role":"user","content":(
+                        "The image job has FINISHED successfully. This is a tool result, not a new request. "
+                        "Using the original request and recent conversation, write a brief natural completion "
+                        "message in the user's language. You cannot inspect the image: explicitly acknowledge "
+                        "that limitation, invite the user to view it, and do not claim any specific visible "
+                        "details, visual quality, or successful edits beyond the confirmed job status. "
+                        "Do not call tools. Keep it brief, up to 150 Chinese chars.")})
                 response=self._chat_complete({"model":saved["model"],"stream":False,
                     "messages":context[-85:],"tool_choice":"none","strata_mcp":False,
                     "reasoning_effort":"none","reasoning_budget_tokens":0,
@@ -579,7 +630,7 @@ class TurnCoordinator:
             if not isinstance(text,str) or not text.strip() or choice.get("finish_reason")=="tool_calls":
                 raise ValueError("No valid visual reply")
             self.store.transition(session,turn,"vision_running","vision_done",text=text[:1200])
-        except (ValueError,OSError,TimeoutError,http.client.HTTPException,TypeError,KeyError) as exc:
+        except (ValueError,OSError,TimeoutError,http.client.HTTPException,TypeError,KeyError,GPUUnavailable) as exc:
             LOG.warning("vision tail failed type=%s",type(exc).__name__)
             self.store.transition(session,turn,"vision_running","vision_failed",
                 error="图片已成功；本次视觉尾部未完成",text="图片已生成，但视觉理解暂未完成。")
