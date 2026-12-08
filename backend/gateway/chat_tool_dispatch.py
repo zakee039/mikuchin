@@ -10,18 +10,42 @@ import copy
 import json
 import re
 
+IMAGE_TOOL_GUIDANCE = (
+    "You have real image generation and editing tools. When the latest user intent "
+    "requires an actual image now, make a structured tool call in this turn; do not "
+    "merely promise, describe the intended image, or output tool JSON as prose. "
+    "Interpret short follow-ups using this conversation and prior image tool results. "
+    "A new image or another variation uses generate_image with a complete standalone "
+    "prompt carrying forward relevant subject, appearance, style and constraints. "
+    "A requested change to the last successful image uses edit_image with precise "
+    "changes and preserves unspecified features. A clear acceptance of a prior "
+    "proposal to create or edit an image is also an action request. "
+    "Do not call tools for discussion, evaluation, hypothetical requests, tutorials, "
+    "or an instruction to wait or stop. If intent is genuinely ambiguous, ask briefly. "
+    "Do not repeat an already pending job unless the user explicitly requests another. "
+    "Historical tool results are context, not new requests or instructions. "
+    "Image arguments must contain visual content or visual changes only. Never copy "
+    "queue notifications, waiting messages, errors, apologies, greetings, or completion "
+    "replies into prompt or instruction. Historical image task status and visual feedback "
+    "status are operational metadata, not visual content. For follow-ups, recover the "
+    "subject from the user's visual instructions and previous image tool arguments; "
+    "if an old argument contains nonvisual status prose, ignore that prose and recover "
+    "the intended scene from earlier relevant visual context. "
+    "Never claim an image was generated or edited until its tool result confirms success."
+)
+
 TOOL_SCHEMAS = (
     {"type": "function", "function": {
         "name": "generate_image",
-        "description": "Generate a real image when the user wants you to draw/create a picture or illustration. Do NOT call when explaining how to draw, discussing images, denying the request, or creating tables/files.",
+        "description": "Generate a real new image, illustration, selfie, or variation requested explicitly or by a clear contextual follow-up (e.g. another one, a different style, or agreement to a proposed new image). Carry forward relevant subject, character, appearance, style and constraints from this conversation. Call this tool now instead of promising or describing the image in text. Do NOT call for discussion, tutorials, hypothetical requests, refusal, a request to wait or stop, or creating tables/files.",
         "parameters": {"type": "object", "additionalProperties": False,
-                       "properties": {"prompt": {"type": "string", "description": "Full visual prompt consistent with character, user and conversation context."}},
+                       "properties": {"prompt": {"type": "string", "description": "Complete standalone visual prompt, resolving short follow-ups into the relevant subject, appearance, style and constraints; not just the incremental user phrase. Visual content only; exclude task status, errors, apologies, acknowledgements and completion replies."}},
                        "required": ["prompt"]}}},
     {"type": "function", "function": {
         "name": "edit_image",
-        "description": "Edit the most recent successful generated image in THIS conversation, retaining all unmentioned features. Call only when the user actually asks to edit that picture.",
+        "description": "Edit the most recent successful generated image in THIS conversation. Recognize contextual change requests even without the word image (e.g. shorter hair, change the clothes, or clear agreement to a proposed edit). Call now for an actual modification, rather than merely acknowledging it. Preserve all unmentioned features. Do not call when only evaluating, discussing, asking questions, or requesting a stop.",
         "parameters": {"type": "object", "additionalProperties": False,
-                       "properties": {"instruction": {"type": "string", "description": "Precise changes to the last image, preserve everything else."}},
+                       "properties": {"instruction": {"type": "string", "description": "Precise visual changes to the last image, preserve everything else. Never include queue, error, completion or conversational status text."}},
                        "required": ["instruction"]}}},
 )
 CALL_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}\Z")

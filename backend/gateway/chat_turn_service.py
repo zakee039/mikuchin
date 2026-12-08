@@ -15,14 +15,14 @@ import threading
 import time
 from PIL import Image
 try:
-    from .chat_tool_dispatch import TOOL_SCHEMAS, InvalidToolCall, parse_decision, resolve_image_request, character_reference_context, character_reference_tools, character_reference_asset
+    from .chat_tool_dispatch import TOOL_SCHEMAS, IMAGE_TOOL_GUIDANCE, InvalidToolCall, parse_decision, resolve_image_request, character_reference_context, character_reference_tools, character_reference_asset
     from .chat_turns import ChatTurnStore, TurnForbidden
     from . import gallery, chat_providers
     from .gpu_gate import gpu_turn, GPUUnavailable
     from .chat_streaming import ToolStreamAssembler, StreamIncomplete
     from .image_tool_feedback import classify_error, FAILURE_INSTRUCTION
 except ImportError:
-    from chat_tool_dispatch import TOOL_SCHEMAS, InvalidToolCall, parse_decision, resolve_image_request, character_reference_context, character_reference_tools, character_reference_asset
+    from chat_tool_dispatch import TOOL_SCHEMAS, IMAGE_TOOL_GUIDANCE, InvalidToolCall, parse_decision, resolve_image_request, character_reference_context, character_reference_tools, character_reference_asset
     from chat_turns import ChatTurnStore, TurnForbidden
     import gallery
     import chat_providers
@@ -240,16 +240,20 @@ class TurnCoordinator:
             # Reject unsupported attachments before persisting or calling any provider.
             chat_providers._wire_payload(entry,payload)
         reference_context=character_reference_context(self.server.characters,self.server.image_jobs,session)
-        if reference_context and payload.get("tools"):
-            payload["_character_reference"]=reference_context
-            payload["tools"]=character_reference_tools(reference_context,payload["tools"])
-            guidance=("The currently assigned character has a usable appearance reference image. "
-                      "When generating a picture of your character (including a selfie or group portrait with the character), set use_character_reference=true. "
-                      "For unrelated subjects or when the user asks not to use that appearance, omit the option or set false. "
-                      "Respect the user's explicit instructions. Never invent image paths. "
-                      + ("For edit_image, retain the previous image and use the character reference only when relevant."
-                         if reference_context["mode"]=="multi" else
-                         "For edit_image, the single reference slot is reserved for the previous image; do not request a character reference."))
+        if payload.get("tools"):
+            guidance=IMAGE_TOOL_GUIDANCE
+            if reference_context:
+                payload["_character_reference"]=reference_context
+                payload["tools"]=character_reference_tools(reference_context,payload["tools"])
+                guidance+="\n\n"+(
+                    "The currently assigned character has a usable appearance reference image. "
+                    "When generating a picture of your character (including a selfie or group portrait with the character), set use_character_reference=true. "
+                    "For unrelated subjects or when the user asks not to use that appearance, omit the option or set false. "
+                    "Respect the user's explicit instructions. Never invent image paths. "
+                    + ("For edit_image, retain the previous image and use the character reference only when relevant."
+                       if reference_context["mode"]=="multi" else
+                       "For edit_image, the single reference slot is reserved for the previous image; do not request a character reference."))
+            # Stable per-request capability guidance, independent of persona.
             # Keep a single leading system message for local chat templates.
             messages=list(payload["messages"])
             if messages[0].get("role")=="system" and isinstance(messages[0].get("content"),str):
@@ -373,6 +377,19 @@ class TurnCoordinator:
             raise ValueError("Follow-up model did not return plain text")
         return text.strip()
 
+    @staticmethod
+    def _settled_web_message(message,limit=2400):
+        """Keep real conversation, not UI-only Native image lifecycle prose."""
+        role=message.get("role")
+        if role=="assistant":
+            if message.get("native_completion_of") or any(
+                    isinstance(tool,dict) and tool.get("native_turn_id") and
+                    tool.get("name") in ("generate_image","edit_image")
+                    for tool in (message.get("tools") or [])):
+                return None
+        text=str(message.get("text") or "")[:limit]
+        return {"role":role,"content":text} if role in ("user","assistant") and text else None
+
     def _session_context(self,session,request,limit=30):
         """Attach only messages settled in THIS same session after its user turn."""
         context=list(request["messages"][-45:])
@@ -388,10 +405,9 @@ class TurnCoordinator:
                        and str(m.get("text") or "")==anchor),default=-1)
             if index>=0:
                 for message in web[index+1:][-limit:]:
-                    role=message.get("role")
-                    text=str(message.get("text") or "")[:2400]
-                    if role in ("user","assistant") and text:
-                        context.append({"role":role,"content":text})
+                    settled=self._settled_web_message(message)
+                    if settled:
+                        context.append(settled)
         except (AttributeError,KeyError,LookupError,ValueError,TypeError,sqlite3.Error):
             LOG.debug("Extra session context unavailable for image follow-up")
         return context
@@ -593,10 +609,9 @@ class TurnCoordinator:
                                       and str(m.get("text") or "")==anchor),default=-1)
                     if anchor_index>=0:
                         for webmsg in web[anchor_index+1:][-30:]:
-                            role=webmsg.get("role")
-                            text=str(webmsg.get("text") or "")[:2500]
-                            if role in ("user","assistant") and text:
-                                context.append({"role":role,"content":text})
+                            settled=self._settled_web_message(webmsg,2500)
+                            if settled:
+                                context.append(settled)
                 except (AttributeError,KeyError,LookupError,ValueError,TypeError,sqlite3.Error):
                     LOG.debug("No additional settled session messages available for vision tail")
                 if visual:

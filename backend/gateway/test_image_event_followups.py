@@ -85,6 +85,29 @@ class ImageEventFollowupTests(unittest.TestCase):
         self.assertTrue(any(m.get("role")=="tool" for m in calls[0]["messages"]))
         self.assertEqual(self.store.public(SESSION,TURN,self.jobs)["start_text"],row["start_text"])
 
+    def test_followup_does_not_reinject_native_status_prose(self):
+        base="把上一张初音未来的衣服调成淡蓝色"
+        statuses=["图片已生成，但视觉理解暂未完成。","哎呀，看来xx的生图任务又在排队了呢，xx别急。"]
+        self.c.server.conversations=SimpleNamespace(get=lambda sid:{"web_messages":[
+            {"role":"user","text":base},
+            {"role":"assistant","text":statuses[0],"native_completion_of":"c"*32},
+            {"role":"assistant","text":statuses[1],"tools":[{"native_turn_id":"d"*32,"name":"generate_image"}]},
+            {"role":"assistant","text":"试试柔和的色调","native_tool_state":"text_done"},
+            {"role":"user","text":"背景也用柔和的蓝色"}
+        ]})
+        context=self.c._session_context(SESSION,self.request)
+        for status in statuses:self.assertNotIn(status,str(context))
+        self.assertIn("试试柔和的色调",str(context))
+        self.assertIn("背景也用柔和的蓝色",str(context))
+        self._prepare_vision()
+        response={"choices":[{"finish_reason":"stop","message":{"content":"完成了。"}}]}
+        with patch.object(self.c,"_local_vision_available",return_value=True),patch.object(self.c,"_chat_complete",return_value=response) as model:
+            self.c._vision(SESSION,TURN)
+        payload=model.call_args.args[0]
+        for status in statuses:self.assertNotIn(status,str(payload))
+        self.assertIn("试试柔和的色调",str(payload))
+        self.assertIn("背景也用柔和的蓝色",str(payload))
+
     def test_provider_moderation_failure_has_actual_evidence(self):
         calls=[]
         def answer(payload,timeout=240):

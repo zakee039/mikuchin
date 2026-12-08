@@ -13,7 +13,7 @@ try:
     from .conversations import ConversationStore
     from .characters import CharacterStore
     from .image_jobs import ImageJobStore
-    from .chat_tool_dispatch import InvalidToolCall, parse_decision, TOOL_SCHEMAS
+    from .chat_tool_dispatch import InvalidToolCall, parse_decision, TOOL_SCHEMAS, IMAGE_TOOL_GUIDANCE
     from .chat_turns import ChatTurnStore, TurnForbidden
     from . import chat_turn_service as service_module
 except ImportError:
@@ -21,7 +21,7 @@ except ImportError:
     from conversations import ConversationStore
     from characters import CharacterStore
     from image_jobs import ImageJobStore
-    from chat_tool_dispatch import InvalidToolCall, parse_decision, TOOL_SCHEMAS
+    from chat_tool_dispatch import InvalidToolCall, parse_decision, TOOL_SCHEMAS, IMAGE_TOOL_GUIDANCE
     from chat_turns import ChatTurnStore, TurnForbidden
     import chat_turn_service as service_module
 
@@ -231,6 +231,32 @@ class NativeToolHTTP(unittest.TestCase):
             repeated=sse_call()
             self.assertEqual([e["type"] for e in repeated],["started","done","end"])
             self.assertEqual(model.call_count,1)
+
+    def test_image_guidance_on_each_turn_without_persona(self):
+        for ident,text in (("2"*32,"draw a cat"),("3"*32,"another one")):
+            req=self.payload(ident)
+            req["messages"]=[{"role":"user","content":text}]
+            with patch.object(self.gateway.chat_turns,"_official",return_value=model_decision()) as model:
+                status,answer=self.request("POST","/v1/mikuchin/chat/turns",req)
+            self.assertEqual(status,200)
+            self.assertEqual(answer["state"],"text_done")
+            payload=model.call_args.args[0]
+            self.assertEqual(payload["messages"][0],{"role":"system","content":IMAGE_TOOL_GUIDANCE})
+            self.assertEqual(payload["messages"][-1]["content"],text)
+            self.assertEqual(payload["tool_choice"],"auto")
+            self.assertFalse(payload["parallel_tool_calls"])
+            self.assertEqual(req["messages"],[{"role":"user","content":text}])
+
+    def test_image_guidance_preserves_persona_and_single_system_message(self):
+        req=self.payload("4"*32)
+        req["messages"]=[{"role":"system","content":"Existing persona"},
+                         {"role":"user","content":"Make hair shorter"}]
+        _,_,payload=self.gateway.chat_turns._validate(req)
+        self.assertEqual(payload["messages"][0]["content"],"Existing persona\n\n"+IMAGE_TOOL_GUIDANCE)
+        self.assertEqual(sum(m["role"]=="system" for m in payload["messages"]),1)
+        self.assertEqual(req["messages"][0]["content"],"Existing persona")
+        self.assertIn("Historical tool results are context",IMAGE_TOOL_GUIDANCE)
+        self.assertIn("Do not repeat an already pending job",IMAGE_TOOL_GUIDANCE)
 
     def test_local_dispatch_once(self):
         req={"prompt":"a cat","strata_image_profile":"local-fake","size":"512x512","strata_upscale":"off"}

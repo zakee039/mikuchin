@@ -18,6 +18,7 @@ from PIL import Image
 from backend.gateway.image_jobs import ImageJobStore
 from backend.gateway.chat_turns import ChatTurnStore
 from backend.gateway.chat_turn_service import TurnCoordinator
+from backend.gateway.chat_tool_dispatch import IMAGE_TOOL_GUIDANCE
 from backend.gateway import local_images
 
 
@@ -160,7 +161,9 @@ class SdxlAdapterTests(unittest.TestCase):
         description=payload["tools"][0]["function"]["description"]
         self.assertIn("SDXL/Animagine",description)
         self.assertIn("ENGLISH",description)
-        self.assertEqual(payload["messages"],request["messages"])
+        self.assertEqual(payload["messages"][0],{"role":"system","content":IMAGE_TOOL_GUIDANCE})
+        self.assertEqual(payload["messages"][1:],request["messages"])
+        self.assertNotIn("SDXL/Animagine",payload["messages"][0]["content"])
 
 
 if __name__=="__main__":

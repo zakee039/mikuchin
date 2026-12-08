@@ -1369,6 +1369,16 @@ $("chat").addEventListener("toggle", (e) => {
 function apiMessages() {
   const out = [];
   const end = busy && busy.cutoff != null ? busy.cutoff + 1 : messages.length;
+  // The parent contains the latest native job state. A background completion
+  // is a second UI message for that same job, not a second model tool call.
+  const nativeParents=new Set();
+  for (let k=0;k<end;k++) {
+    const m=messages[k];
+    if (m.role==="assistant" && !m.native_completion_of && !(busy && busy.msg===m)) {
+      const t=nativeImageHistoryTool(m);
+      if (t) nativeParents.add(t.native_turn_id);
+    }
+  }
   for (let k = 0; k < end; k++) {
     const m = messages[k];
     if (m.role === "user") {
@@ -1377,6 +1387,7 @@ function apiMessages() {
       out.push({role: "user", content: imgs.length ? [{type: "text", text},
         ...imgs.map((i) => ({type: "image_url", image_url: {url: i.url}}))] : text});
     } else if (!(busy && busy.msg === m)) {            // the answer being asked for now is not history yet
+      if (m.native_completion_of && nativeParents.has(m.native_completion_of)) continue;
       out.push(...assistantMessages(m));
     }
   }
@@ -1384,7 +1395,52 @@ function apiMessages() {
 }
 // An answer that used MCP tools goes back as the model wrote it: per round the text before the calls, the calls and
 // their results (as the model read them), then the rest - so the next question can build on what the tools found.
+// Native task prose belongs to the UI, never to the visual semantic history.
+function nativeImageHistoryTool(m) {
+  return (m.tools || []).find(t=>t.native_turn_id &&
+    ["generate_image","edit_image"].includes(t.name));
+}
+function nativeImageHistoryResult(t,m={}) {
+  if (!t.native_turn_id || !["generate_image","edit_image"].includes(t.name)) return t.result;
+  const args=t.arguments || {};
+  const state=m.native_tool_state;
+  const hasImage=/^[a-f0-9]{32}\.png$/.test(t.image_file || "");
+  const success=hasImage && (t.state==="done" || ["image_done","vision_running","vision_done","vision_failed"].includes(state));
+  let status="unknown";
+  if (success) status="succeeded";
+  else if (state==="awaiting_approval") status="awaiting_approval";
+  else if (state==="cancelled") status="cancelled";
+  else if (["image_failed","failure_running","tool_rejected","unavailable","decision_error"].includes(state) || t.state==="error") status="failed";
+  else if (["queued","running","image_done","vision_running"].includes(state) || t.state==="running") status="pending";
+  const errorCategory=typeof t.error_category==="string" && /^[a-z_]{1,80}$/.test(t.error_category) ? t.error_category : null;
+  return JSON.stringify({
+    kind:"historical_image_task",tool:t.name,status,
+    image_available_in_history:success,
+    ...(t.name==="generate_image" ? {prompt:String(args.prompt || t.image_prompt || "")} :
+      {instruction:String(args.instruction || t.image_prompt || "")}),
+    ...(typeof args.use_character_reference==="boolean" ? {use_character_reference:args.use_character_reference} : {}),
+    edited_previous:t.name==="edit_image",
+    ...(state==="vision_failed" ? {visual_feedback_status:"failed"} :
+      ["image_done","vision_running"].includes(state) ? {visual_feedback_status:"pending"} : {}),
+    ...(status==="failed" && errorCategory ? {error_category:errorCategory} : {})
+  });
+}
 function assistantMessages(m) {
+  const native=nativeImageHistoryTool(m);
+  if (native) {
+    const result=nativeImageHistoryResult(native,m);
+    // Only a confirmed image with a valid historical call gets a tool exchange.
+    // Pending, failed, or cancelled tasks remain explicit non-executable records.
+    if (JSON.parse(result).status==="succeeded" && typeof native.id==="string" && native.id) {
+      return [{role:"assistant",content:"",
+        tool_calls:[{id:native.id,type:"function",function:{name:native.name,arguments:JSON.stringify(native.arguments || {})}}]},
+        {role:"tool",tool_call_id:native.id,content:result}];
+    }
+    return [{role:"assistant",content:"[Historical image task status] "+result}];
+  }
+  // Old failed background completions may lack a copied tool; do not send
+  // their acknowledgement/error prose as ordinary conversation.
+  if (m.native_completion_of) return [{role:"assistant",content:'[Historical image task status] {"kind":"historical_image_task","status":"completion_without_record"}'}];
   const ran = (m.tools || []).filter((t) => t.round != null && t.result != null && t.state !== "skipped");
   // #1392: a turn with no answer text (only reasoning, a stop before the first content token, or an error) still goes
   // back as an assistant turn, so the history keeps alternating and a reasoning model sees that it already answered.
