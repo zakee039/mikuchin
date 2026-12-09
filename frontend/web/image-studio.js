@@ -1083,13 +1083,17 @@
 
   function updateTaskActions(row, job) {
     const actions = row.querySelector(".img-job-ops");
-    if (actions.dataset.state === job.state) return;
-    actions.dataset.state = job.state;
+    const actionState=job.state+":"+Number(!!job.stop_pending);
+    if (actions.dataset.state === actionState) return;
+    actions.dataset.state = actionState;
     actions.replaceChildren();
     // Edit is always shown. Draft edits touch the same task; other edits copy.
     actions.append(taskAction("编辑", () => void editTask(job)));
-    if (["success", "failed"].includes(job.state))
-      actions.append(taskAction("重试", () => void retryTask(job)));
+    if (["success", "failed"].includes(job.state)) {
+      const retry=taskAction("重试",async()=>{retry.disabled=true;try{await retryTask(job);}finally{retry.disabled=!!job.stop_pending;}});
+      retry.disabled=!!job.stop_pending;
+      actions.append(retry);
+    }
     if (job.state === "failed" && job.error)
       actions.append(taskAction("复制错误", () => void copyTaskError(job.error)));
     if (!job.id.startsWith("pending-"))
@@ -1122,6 +1126,37 @@
   }
 
   let taskFilter="all", taskPage=1;
+  let allRetryIds=[], bulkJobBusy=false;
+  function syncBulkJobButtons(){
+    get("img-job-pause-all").disabled=bulkJobBusy||![...taskRecords.values()].some(j=>j.kind==="generate"&&activeJob(j));
+    get("img-job-retry-failed").disabled=bulkJobBusy||!allRetryIds.length;
+  }
+  async function bulkJobAction(action){
+    if(bulkJobBusy)return;
+    const pause=action==="pause_all";
+    if(!pause&&!allRetryIds.length)return;
+    if(!confirm(pause?
+      tr("暂停所有尚未执行的图像任务？已开始的请求继续完成。","Pause all queued image tasks? Started requests will finish.","未実行の画像タスクを一時停止しますか？開始済みのリクエストは完了します。"):
+      tr("重试全部失败及暂停的图像任务？这可能产生 API 费用。","Retry all failed and paused image tasks? API charges may apply.","失敗・一時停止した画像タスクを再試行しますか？API 料金が発生する場合があります。")))return;
+    const ids=allRetryIds.slice();
+    bulkJobBusy=true;syncBulkJobButtons();
+    try{
+      const data=await jobCommand(pause?{action}:{action,ids});
+      const old=jobListRequest;jobListRequest=null;jobListLoading=false;old?.abort();
+      await refreshImageJobs();
+      if(pause){
+        toast("success",tr("已暂停排队任务","Queued tasks paused","待機中のタスクを一時停止"),
+          tr("暂停 "+data.paused+" 项，"+data.active+" 项已开始的任务继续执行。",data.paused+" paused; "+data.active+" already started.",data.paused+" 件を停止、"+data.active+" 件は続行。"));
+      }else{
+        const rest=data.remaining+data.invalid+data.finishing;
+        toast(rest?"warn":"success",tr("批量重试","Retry failed tasks","失敗タスクを再試行"),
+          tr("已提交 "+data.retried+" 项；队列满 "+data.remaining+" 项，参数异常 "+data.invalid+" 项，尚未停止 "+data.finishing+" 项。",
+             "Submitted "+data.retried+"; queue full "+data.remaining+"; invalid "+data.invalid+"; still stopping "+data.finishing+".",
+             data.retried+" 件送信；満杯 "+data.remaining+"、無効 "+data.invalid+"、停止待ち "+data.finishing+"。"),8500);
+      }
+    }catch(error){toast("error",tr("批量操作失败","Batch action failed","一括操作に失敗"),String(error.message||error));}
+    finally{bulkJobBusy=false;syncBulkJobButtons();}
+  }
   const taskPageSize=50;
   function renderTaskPages(count) {
     const bar=get("img-job-pages"), last=Math.max(1,Math.ceil(count/taskPageSize));
@@ -1153,6 +1188,7 @@
     // No queued/working job may vanish merely because newer requests completed.
     const entries = allEntries;
     const activeCount = entries.filter(activeJob).length;
+    syncBulkJobButtons();
     get("img-job-count").textContent = `${entries.length}/1000 条 · ${activeCount} 项进行中`;
     const filtered=entries.filter(job=>taskFilter==="all" || (taskFilter==="running"?activeJob(job):job.state===taskFilter));
     renderTaskPages(filtered.length);
@@ -1169,7 +1205,7 @@
       const row = rowFor(job);
       row.dataset.state = job.state;
       const [state, meta, timer] = row.querySelector(".img-job-top").children;
-      state.textContent = job.phase==="已停止" ? "已停止" : stateLabel[job.state] || job.state;
+      state.textContent = job.phase==="已暂停" ? tr("已暂停","Paused","一時停止") : job.phase==="已停止" ? "已停止" : stateLabel[job.state] || job.state;
       const created = job.created ? new Date(job.created*1000).toLocaleString(language(),
         {month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}) : "";
       meta.textContent = [created, job.result?.model ||
@@ -1278,6 +1314,7 @@
       if (!res.ok) throw Error("HTTP " + res.status);
       const data = await res.json();
       if(request.signal.aborted || jobListRequest!==request)return;
+      allRetryIds=Array.isArray(data.retry_ids)?data.retry_ids:[];
       const serverIds = new Set();
       for (const job of data.jobs || []) {
         if (job.kind !== "generate") continue;
@@ -1304,6 +1341,8 @@
         "无法读取任务列表；服务恢复后会自动重试";
     } finally {clearTimeout(timer);if(jobListRequest===request){jobListRequest=null;jobListLoading=false;}}
   }
+  get("img-job-pause-all").addEventListener("click",()=>void bulkJobAction("pause_all"));
+  get("img-job-retry-failed").addEventListener("click",()=>void bulkJobAction("retry_failed"));
   get("img-job-refresh").addEventListener("click", () => void refreshImageJobs());
   get("img-job-tabs").addEventListener("click", event=>{
     const button=event.target.closest("[data-filter]");if(!button)return;

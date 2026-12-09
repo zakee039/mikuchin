@@ -323,6 +323,8 @@
           <div><strong class="card-title" id="img-job-heading">图像任务</strong>
             <span class="muted small" id="img-job-count">最多 1000 条</span></div>
           <div class="img-job-actions">
+            <button type="button" class="st-btn st-btn--secondary" id="img-job-pause-all" disabled>一键暂停</button>
+            <button type="button" class="st-btn st-btn--secondary" id="img-job-retry-failed" disabled>重试失败</button>
             <button type="button" class="st-btn st-btn--secondary" id="img-job-clear">清空已结束</button>
             <button type="button" class="st-btn st-btn--secondary" id="img-job-refresh">刷新</button>
           </div>
@@ -971,12 +973,12 @@
   <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
-<script src="web/image-studio.js?v=20261209-v072"></script>
+<script src="web/image-studio.js?v=20261209-v072-queue-fix"></script>
 <script src="web/reference-library.js?v=20261208-video-v2"></script>
 <script src="web/video-studio.js?v=20261209-v072"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
-<script src="web/i18n-data.js?v=20261209-v072"></script>
+<script src="web/i18n-data.js?v=20261209-v072-queue-fix"></script>
 <script src="web/gallery-i18n.js?v=20261119-mobile-viewer"></script>
 <script src="web/i18n.js"></script>
 <script src="web/dropdown.js?v=20261208-model-specific-sizes"></script>

@@ -39,8 +39,8 @@ JOB_ID = re.compile(r"img-[a-f0-9]{24}\Z")
 CHAT_ID = re.compile(r"[a-f0-9]{32}\Z")
 REF_ID = re.compile(r"[a-f0-9]{64}\Z")
 SIZE = re.compile(r"\d{3,4}x\d{3,4}\Z")
-MAX_PENDING = 80
-MAX_BATCH_PENDING = 1000
+MAX_PENDING = 1000
+MAX_BATCH_PENDING = MAX_PENDING
 FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_prompt", "extra_prompt",
                    "size", "steps", "seed", "strata_upscale", "strata_image_profile",
                    "strata_reference_mode", "strata_reference_assets", "response_format",
@@ -471,6 +471,80 @@ class ImageJobStore:
                 db.execute("UPDATE jobs SET state='failed',phase='已停止',error='用户主动停止；已发送的 API 请求可能仍在服务商侧执行或计费',updated=?,finished_at=?,stop_pending=? WHERE id=? AND state='running'",(now,now,pending,ident))
             return self._public(db.execute("SELECT * FROM jobs WHERE id=?",(ident,)).fetchone())
 
+    def pause_all(self):
+        """Atomically pause unclaimed generation tasks, leaving claimed work alone."""
+        with self._db() as db:
+            now=time.time()
+            where="kind='generate' AND hidden=0 AND state='running'"
+            paused=db.execute("""UPDATE jobs SET state='failed',phase='已暂停',
+                error='用户暂停排队任务，尚未发送请求',updated=?,finished_at=?
+                WHERE """+where+" AND phase='排队等待执行' AND started_at IS NULL",
+                (now,now)).rowcount
+            active=db.execute("SELECT COUNT(*) FROM jobs WHERE "+where).fetchone()[0]
+            return {"paused":paused,"active":active}
+
+    def retry_failed(self, ids):
+        """Retry the explicit failed-task snapshot, not newly failed replacements."""
+        if not isinstance(ids,list) or len(ids)>10000:
+            raise ValueError("invalid retry snapshot")
+        ids=list(dict.fromkeys(self._check_id(i) for i in ids))
+        queued=[]
+        invalid=remaining=finishing=0
+        # Validate persisted requests outside the DB admission gate. Hundreds
+        # of large reference files must not delay the independent Worker.
+        with self._db() as db:
+            if not self.embedded_worker and not self.worker_healthy(db):
+                raise ValueError("独立 Image Worker 尚未就绪，无法提交收费任务")
+            rows={}
+            for start in range(0,len(ids),400):
+                chunk=ids[start:start+400]
+                marks=",".join("?" for _ in chunk)
+                rows.update((r["id"],r) for r in db.execute(
+                    f"""SELECT id,request_json,stop_pending FROM jobs WHERE id IN ({marks})
+                        AND kind='generate' AND state='failed' AND hidden=0""",chunk))
+        prepared_rows=[]
+        for ident in ids:
+            row=rows.get(ident)
+            if row is None: continue
+            if row["stop_pending"]:
+                finishing+=1
+                continue
+            try:
+                prepared=self._prepare(json.loads(row["request_json"]))
+                if prepared.get("strata_batch_reference_assets") or not prepared.get("prompt","").strip():
+                    raise ValueError("invalid retry request")
+                self._require_provider(prepared)
+            except (ValueError,OSError):
+                invalid+=1
+                continue
+            prepared_rows.append((ident,row["request_json"],prepared))
+        with self._db() as db:
+            if not self.embedded_worker and not self.worker_healthy(db):
+                raise ValueError("独立 Image Worker 尚未就绪，无法提交收费任务")
+            capacity=max(0,MAX_PENDING-db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0])
+            for ident,snapshot,prepared in prepared_rows:
+                row=db.execute("""SELECT request_json,stop_pending FROM jobs WHERE id=? AND kind='generate'
+                    AND state='failed' AND hidden=0""",(ident,)).fetchone()
+                if row is None or row["request_json"]!=snapshot: continue
+                if row["stop_pending"]:
+                    finishing+=1
+                    continue
+                if len(queued)>=capacity:
+                    remaining+=1
+                    continue
+                created=self._insert(db,prepared,"running",source_id=ident)
+                db.execute("UPDATE jobs SET hidden=1 WHERE id=? AND state='failed'",(ident,))
+                queued.append((created["id"],prepared,ident))
+            if queued:
+                self._sync_variant_links(db)
+                for start in range(0,len(queued),400):
+                    self._purge_hidden(db,{item[2] for item in queued[start:start+400]})
+        if self.embedded_worker:
+            for ident,request,_ in queued:
+                self.queue.put((ident,request))
+            if queued: self._start_worker()
+        return {"retried":len(queued),"remaining":remaining,"invalid":invalid,"finishing":finishing}
+
     def cancelled(self, ident):
         with self._db() as db:
             row=db.execute("SELECT state FROM jobs WHERE id=?",(ident,)).fetchone()
@@ -620,7 +694,15 @@ class ImageJobStore:
                 marks=",".join("?" for _ in ids)
                 for link in db.execute(f"SELECT job_id,image_id FROM job_images WHERE job_id IN ({marks})",ids):
                     links.setdefault(link["job_id"],[]).append(link["image_id"])
-        return {"jobs":[self._image_availability(job,links.get(job["id"],())) for job in jobs]}
+            retry_ids=[]
+            if kind=="generate" and session_id is None:
+                retry_ids=[r["id"] for r in db.execute("""SELECT id FROM jobs
+                    WHERE kind='generate' AND state='failed' AND hidden=0
+                    ORDER BY created ASC""")]
+        result={"jobs":[self._image_availability(job,links.get(job["id"],())) for job in jobs]}
+        if kind=="generate" and session_id is None:
+            result["retry_ids"]=retry_ids
+        return result
 
     def submit_upscale(self, image_id):
         """User-triggered offline-only 4x; never invokes an image provider."""
@@ -864,6 +946,8 @@ class ImageJobStore:
         if not isinstance(req,dict): raise ValueError("expected image task object")
         action=req.get("action")
         if action == "stop": return self.stop(req.get("id"))
+        if action == "pause_all": return self.pause_all()
+        if action == "retry_failed": return self.retry_failed(req.get("ids"))
         if action == "activate_batch": return self.activate_batch(req.get("id"))
         with self.lock:
             if action in ("draft","save_draft"):
@@ -909,8 +993,11 @@ class ImageJobStore:
                         if not row: raise ValueError("source task not found")
                         if action == "activate" and row["state"] != "draft":
                             raise ValueError("only a draft can be activated")
-                        if action == "retry" and row["state"] not in ("failed","success"):
-                            raise ValueError("only completed tasks can be retried")
+                        if action == "retry" and (row["state"] not in ("failed","success") or
+                                                  (row["state"]=="failed" and row["hidden"])):
+                            raise ValueError("only completed, unreplaced tasks can be retried")
+                        if action == "retry" and row["stop_pending"]:
+                            raise ValueError("stopped provider request is still finishing; retry after it ends")
                         prepared=self._prepare(json.loads(row["request_json"]))
                     else:
                         prepared=self._prepare(req.get("request"))

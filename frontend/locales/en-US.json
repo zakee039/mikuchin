@@ -506,5 +506,8 @@
   "留空使用服务商默认值": "Leave blank to use provider default",
   "部分模型能力未提供，请按实际支持情况设置": "Some capabilities were not reported; configure them according to actual support",
   "批量参考": "Batch references",
-  "视频": "Video"
+  "视频": "Video",
+  "一键暂停": "Pause all",
+  "重试失败": "Retry failed",
+  "已暂停": "Paused"
 }
