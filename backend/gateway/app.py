@@ -25,6 +25,7 @@ from urllib.parse import urlsplit, parse_qs
 import base64
 import io
 import zipfile
+import tarfile
 
 try:
     from .conversations import ConversationStore, MissingConversation, valid_id
@@ -82,6 +83,7 @@ MODEL_CONFIGS = "/v1/mikuchin/model-configs"
 IMAGE_MODELS = "/v1/mikuchin/image-models"
 LOCAL_IMAGE_MODELS = "/v1/mikuchin/local-image-models"
 IMAGE_REFERENCE = "/v1/mikuchin/image-job-reference/"
+IMAGE_BATCH_IMPORT = "/v1/mikuchin/image-batch-import"
 REFERENCE_LIBRARY = "/v1/mikuchin/reference-library"
 VIDEO_JOBS = "/v1/mikuchin/video-jobs"
 VIDEO_SERVICE = "/v1/mikuchin/video-api-service"
@@ -495,6 +497,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._error(400, "Invalid request target")
             return
         path = urlsplit(self.path).path
+        if path == IMAGE_BATCH_IMPORT:
+            self._handle_image_batch_import()
+            return
         if path in (REFERENCE_LIBRARY + "/install", REFERENCE_LIBRARY + "/import",
                     REFERENCE_LIBRARY + "/select"):
             self._handle_reference_library_post(path)
@@ -1103,7 +1108,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 else:
                     self._json(200,jobs.listing(ident,kind=kind,session_id=session_id,limit=int(query.get("limit",["100"])[0])))
             elif path.startswith(IMAGE_REFERENCE):
-                data,mime=jobs.reference_bytes(path[len(IMAGE_REFERENCE):])
+                ident=path[len(IMAGE_REFERENCE):]
+                if ident.startswith("thumb/"):
+                    from PIL import Image, ImageOps
+                    raw,_=jobs.reference_bytes(ident[6:])
+                    with Image.open(io.BytesIO(raw)) as image:
+                        image=ImageOps.exif_transpose(image)
+                        image.thumbnail((160,160))
+                        out=io.BytesIO()
+                        image.convert("RGB").save(out,"JPEG",quality=82)
+                    data,mime=out.getvalue(),"image/jpeg"
+                else:
+                    data,mime=jobs.reference_bytes(ident)
                 self._binary(mime,data)
             else:
                 self._error(404,"Native image resource not found","not_found")
@@ -1112,6 +1128,24 @@ class GatewayHandler(BaseHTTPRequestHandler):
         except (sqlite3.Error,OSError):
             LOG.exception("native image read failed")
             self._error(503,"Native image storage unavailable","unavailable")
+
+    def _handle_image_batch_import(self):
+        if not self.server.image_jobs:
+            self._error(503,"Native image storage unavailable","unavailable")
+            self.close_connection = True
+            return
+        try:
+            try:
+                from . import image_batch
+            except ImportError:
+                import image_batch
+            if self.headers.get("Transfer-Encoding"):
+                raise ValueError("Content-Length required")
+            size = int(self.headers.get("Content-Length","0"))
+            self._json(200,image_batch.import_archive(self.server.image_jobs,self.rfile,size))
+        except (ValueError,OSError,zipfile.BadZipFile,zipfile.LargeZipFile,tarfile.TarError,UnicodeError) as exc:
+            self.close_connection = True
+            self._error(400,str(exc)[:180],"invalid_reference_archive")
 
     def _handle_image_post(self,path,req):
         jobs=self.server.image_jobs

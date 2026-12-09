@@ -685,3 +685,21 @@ main { flex: 1; min-height: 0; display: flex; }
 
 .video-r2v-tile .img-ref-count{pointer-events:none}
 .video-job-item[data-state="draft"] .img-job-state{background:rgba(128,128,128,.12);color:var(--st-text-muted,#777)}
+
+/* Image Studio: the ZIP panel is a read-only import preview, not an editor. */
+.img-reference-pair{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,3fr);gap:10px;align-items:stretch}
+.img-reference-pair>.img-reference{min-width:0;display:flex;flex-direction:column;align-items:stretch;gap:8px}
+.img-reference-pair .img-reference-head{min-height:36px;gap:6px}
+.img-reference-fixed>.img-ref-actions,.img-reference-batch>#img-batch-count{margin-top:auto}
+.img-reference-batch .img-reference-head{flex-wrap:wrap;justify-content:space-between}
+.img-reference-batch .img-reference-head strong{margin-right:auto}
+.img-reference-batch .img-reference-head button{white-space:nowrap;font-size:12px;padding-inline:8px}
+.img-batch-preview{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;align-content:start;min-width:0}
+.img-batch-preview button,.img-batch-overflow{display:grid;place-items:center;aspect-ratio:1;min-width:0;max-height:48px;border:1px solid var(--st-line);border-radius:6px;overflow:hidden;padding:0;background:transparent;color:var(--st-ink-muted)}
+.img-batch-preview button{cursor:zoom-in}
+.img-batch-preview button img{display:block;width:100%;height:100%;object-fit:cover;min-width:0;min-height:0}
+.img-batch-overflow{border:0}
+.img-batch-empty{grid-column:1/-1;align-self:center;padding-block:14px;text-align:center;color:var(--st-ink-muted);font-size:12px}
+#img-batch-warning{overflow-wrap:anywhere}
+@media(max-width:640px){.img-reference-pair{grid-template-columns:minmax(0,1fr)}.img-batch-preview{grid-template-columns:repeat(10,minmax(0,1fr))}.img-reference-pair .img-reference-head{min-height:32px}}
+@media(max-width:400px){.img-batch-preview{grid-template-columns:repeat(5,minmax(0,1fr))}}

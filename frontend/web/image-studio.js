@@ -10,13 +10,14 @@
   for (const item of imageSizes.standard)
     standardPicker.add(new Option(`${item.size.replace("x", "×")} · ${item.ratio} · ${item.note}`, item.size));
   let fixedWidth="1024",fixedHeight="1024";
+  function firstDimensions(){return references.length?references[0]?.dimensions:batchAssets[0];}
   function currentSize(){
     return imageSizes.studioDimensions(model(),get("img-resolution-mode").value,fixedWidth,fixedHeight,
-      references[0]?.dimensions,Number(get("img-resolution-long-edge").value));
+      firstDimensions(),Number(get("img-resolution-long-edge").value));
   }
   function draftSize(){return currentSize()||imageSizes.studioDimensions(model(),"fixed",fixedWidth,fixedHeight)||{width:1024,height:1024,size:"1024x1024"};}
   function syncDimensions(){
-    const selected=model(),mode=get("img-resolution-mode").value,source=references[0]?.dimensions;
+    const selected=model(),mode=get("img-resolution-mode").value,source=firstDimensions();
     const max=selected?.family==="api"?4096:Math.min(2048,Number(selected?.max_side||1024));
     const size=currentSize(),longSide=source&&source.w>=source.h?"width":"height",busy=working||importingReferences;
     for(const [dim,fixed] of [["width",fixedWidth],["height",fixedHeight]]){
@@ -59,6 +60,8 @@
   let current = store.get("image-profile", "default");
   let sourceModel = null; // non-destructive adaptation suggestion when first switching
   let references = []; // Ordered uploads and server-backed reference assets.
+  let batchAssets = []; // Server-owned, content-addressed ZIP entries; never load the whole batch.
+  let pendingBatchId = null;
   let reference = null; // First item for optional vision-to-prompt conversion.
   let working = false;
   let importingReferences = false;
@@ -106,7 +109,13 @@
   }
   function updateSubmitControls() {
     const busy = working || importingReferences;
-    get("img-go").disabled = busy || !catalog.find(item => item.id === current)?.available || !currentSize();
+    const warning = batchWarning();
+    get("img-go").disabled = busy || (!pendingBatchId && (!catalog.find(item => item.id === current)?.available || !currentSize() || !!warning));
+    get("img-go").textContent = pendingBatchId?tr("核对批次","Check batch","バッチを確認"):tr("生成","Generate","生成") + (batchAssets.length ? " ("+batchAssets.length+")" : "");
+    get("img-batch-toggle").disabled=busy||!!pendingBatchId;
+    get("img-batch-file").disabled=busy;
+    get("img-batch-warning").hidden=!warning;
+    get("img-batch-warning").textContent=warning;
     get("img-ref-file").disabled = busy;
     get("img-pick-reference").disabled = busy;
     get("img-service").disabled=busy||!catalog.some(m=>m.available);
@@ -133,7 +142,7 @@
   const pickFields = () => ({...Object.fromEntries(fields.map(k => [k, get(ids[k]).value])),width:fixedWidth,height:fixedHeight,resolution_mode:get("img-resolution-mode").value,resolution_long_edge:get("img-resolution-long-edge").value,retry_timeout:get("img-retry-timeout").checked});
   const cleanDraft = d => Object.fromEntries([...fields,"resolution_mode","resolution_long_edge"].map(k => [k, typeof d?.[k] === "string" ? d[k] : ""]));
   function saveDraft() {
-    if (!current||suspendDraft) return;
+    if (!current||suspendDraft||working||pendingBatchId) return;
     drafts[current] = pickFields();
     store.set(draftKey, drafts);
     store.set("image-profile", current);
@@ -275,6 +284,37 @@
   const referenceMode = () => model()?.reference_mode || "none";
   const activeReferences = () => referenceMode() === "multi" ? references :
     ["single", "img2img", "qwen_edit"].includes(referenceMode()) ? references.slice(0, 1) : [];
+  function batchWarning(){
+    if(!batchAssets.length)return "";
+    const mode=referenceMode();
+    if(mode==="none" || (mode!=="multi" && references.length) || references.length>=8)
+      return tr("当前模型没有足够的参考图名额，请调整固定参考图或模型。","Not enough reference slots. Change the fixed references or model.","参照画像の枠が不足しています。固定参照画像またはモデルを変更してください。");
+    if(!references.length && get("img-resolution-mode").value==="first" &&
+        batchAssets.some(asset=>!imageSizes.studioDimensions(model(),"first",fixedWidth,fixedHeight,asset,Number(get("img-resolution-long-edge").value))))
+      return tr("部分批量图片比例超出当前分辨率范围，请调整长边或使用固定分辨率。","Some batch images are outside the resolution range. Change the long edge or use fixed size.","一部の画像の比率が解像度範囲外です。長辺または固定解像度を設定してください。");
+    return "";
+  }
+  function renderBatch(){
+    const host=get("img-batch-preview"),secure=window.MikuchinSecureImages;
+    secure.clearWithin(host);host.replaceChildren();
+    get("img-batch-toggle").textContent=batchAssets.length?
+      tr("移除压缩包","Remove archive","圧縮ファイルを削除"):tr("上传压缩包","Upload archive","圧縮ファイルをアップロード");
+    get("img-batch-count").textContent=tr("共有："+batchAssets.length+" 张合规图片",batchAssets.length+" valid images","有効画像："+batchAssets.length+" 枚");
+    if(!batchAssets.length){
+      const empty=document.createElement("div");empty.className="img-batch-empty";empty.dataset.i18nIgnore="";
+      empty.textContent=tr("尚未上传压缩包","No archive imported","圧縮ファイル未アップロード");host.append(empty);return;
+    }
+    const shown=batchAssets.slice(0,batchAssets.length>10?9:10);
+    for(const [i,asset] of shown.entries()){
+      const button=document.createElement("button");button.type="button";button.title=asset.name;button.dataset.i18nIgnore="";
+      const image=document.createElement("img");image.alt=asset.name;button.append(image);host.append(button);
+      button.onclick=()=>showReferenceImages(shown,i);
+      void secure.load(image,"v1/mikuchin/image-job-reference/thumb/"+asset.id).catch(()=>{});
+    }
+    if(shown.length<batchAssets.length){
+      const more=document.createElement("span");more.className="img-batch-overflow";more.textContent="…";host.append(more);
+    }
+  }
   function renderReferences() {
     const container = get("img-ref-preview");
     container.replaceChildren();
@@ -390,6 +430,29 @@
     reference = references[0] || null;
     refreshReferenceHint(); saveDraft();
   }
+  get("img-batch-toggle").onclick=()=>{
+    if(working||importingReferences||pendingBatchId)return;
+    if(batchAssets.length){batchAssets=[];renderBatch();refreshReferenceHint();saveDraft();}
+    else get("img-batch-file").click();
+  };
+  get("img-batch-file").onchange=async e=>{
+    const file=e.target.files?.[0];e.target.value="";
+    if(!file||working||importingReferences)return;
+    if(!/\.(zip|7z|rar|tar|tgz|tbz2|txz|gz|bz2|xz)$/i.test(file.name)||file.size<1||file.size>1024*1024*1024){
+      toast("warn",tr("请选择不超过 1 GiB 的 ZIP、7Z、RAR 或 TAR 压缩包","Choose a ZIP, 7Z, RAR or TAR archive up to 1 GiB","1 GiB 以下の ZIP・7Z・RAR・TAR を選択してください"));return;
+    }
+    importingReferences=true;updateSubmitControls();
+    get("img-batch-count").textContent=tr("正在上传并解码…","Uploading and decoding…","アップロード・デコード中…");
+    try{
+      const response=await fetch("v1/mikuchin/image-batch-import",{method:"POST",headers:{...headers(),"Content-Type":"application/octet-stream"},body:file,cache:"no-store"});
+      const data=await response.json();
+      if(!response.ok||!Array.isArray(data.assets)||!data.assets.length)throw Error(data.error?.message||"ZIP import failed");
+      batchAssets=data.assets;saveDraft();
+    }catch(error){
+      toast("error",tr("压缩包导入失败","Archive import failed","圧縮ファイルのインポートに失敗"),String(error.message||error));
+    }finally{importingReferences=false;renderBatch();refreshReferenceHint();}
+  };
+  document.addEventListener("mikuchin-language-changed",()=>{if(!importingReferences)renderBatch();updateSubmitControls();});
   get("img-ref-file").onchange = async e => {
     const picked = Array.from(e.target.files || []);
     e.target.value = "";
@@ -417,6 +480,7 @@
       store.set(draftKey,{});
       get("img-natural").value="";get("img-extra-prompt").value="";store.set("image-natural","");
       resetReferenceObjects();
+      batchAssets=[];renderBatch();
       chosenLora="none";store.set("image-lora","none");
       const first=catalog.find(item=>item.available);
       if(first)setCurrentModel(first.id);
@@ -580,7 +644,7 @@
     const response = await fetch("v1/mikuchin/image-jobs", {
       method:"POST", headers:headers(true), body:JSON.stringify(body), cache:"no-store"});
     const data = await response.json();
-    if (!response.ok) throw Error(data.error?.message || `HTTP ${response.status}`);
+    if (!response.ok) {const err=Error(data.error?.message || `HTTP ${response.status}`);err.status=response.status;throw err;}
     return data;
   }
 
@@ -605,7 +669,7 @@
   async function flushDraftSave() {
     if (draftTimer !== null) {clearTimeout(draftTimer);draftTimer=null;}
     if (!draftReady || suspendDraft) return draftWrites;
-    const snapshot = formRequest();
+    const snapshot = {...formRequest(),...(batchAssets.length?{strata_batch_reference_assets:batchAssets.slice()}:{})};
     const capturedRefs = references.slice();
     draftWrites = draftWrites.catch(() => {}).then(async () => {
       const ident = currentDraftId;
@@ -705,6 +769,7 @@
       store.set("image-natural",get("img-natural").value);
       resetReferenceObjects();
       references=loaded;
+      batchAssets=Array.isArray(req.strata_batch_reference_assets)?req.strata_batch_reference_assets:[];renderBatch();
       reference=references[0] || null;
       refreshReferenceHint();
       store.set(draftKey,drafts);
@@ -1268,6 +1333,7 @@
   get("img-form").onsubmit = async ev => {
     ev.preventDefault();
     if (working || importingReferences) return;
+    if(!pendingBatchId){
     if (!model()?.available || get("img-model").value !== current) {
       toast("warn", "生图模型未就绪", "请选择一个可用的生图服务后再提交。");
       return;
@@ -1277,6 +1343,7 @@
       toast("warn","超时设置错误","请输入 30–1200 秒。");return;
     }
     if(!currentSize()){toast("warn","分辨率未就绪","请上传首图或选择有效的尺寸。");return;}
+    if(batchWarning()){toast("warn",batchWarning());return;}
     const prompt = formRequest().prompt;
     if (!prompt) {
       toast("warn", "没有生图描述", "请先填写 Positive Prompt 或自然语言描述。");
@@ -1288,6 +1355,7 @@
       toast("warn", "步数错误", "步数必须在 1～100 之间。");
       return;
     }
+    }
     working = true;
     updateSubmitControls();
     get("img-task-error").hidden = true;
@@ -1295,18 +1363,37 @@
     try {
       // Convert the current form into its server-owned draft snapshot first.
       // Activation preserves the very same ID, preventing an extra record.
-      await flushDraftSave();
-      if (!currentDraftId) throw Error("草稿尚未保存到桌面");
-      const created = await jobCommand({action:"activate",id:currentDraftId});
-      taskRecords.set(created.id,created);
+      if(pendingBatchId){
+        // On an ambiguous network failure, recover the same receipt instead of
+        // saving a new draft or creating another paid batch.
+        const receipt=await jobCommand({action:"activate_batch",id:pendingBatchId});
+        pendingBatchId=null;
+        get("img-hint").textContent=tr("已提交 "+receipt.count+" 个任务","Submitted "+receipt.count+" tasks",receipt.count+" 件のタスクを送信");
+      }else{
+        await flushDraftSave();
+        if (!currentDraftId) throw Error("草稿尚未保存到桌面");
+        if(batchAssets.length){
+          pendingBatchId=currentDraftId;
+          const receipt=await jobCommand({action:"activate_batch",id:pendingBatchId});
+          pendingBatchId=null;
+          get("img-hint").textContent=tr("已提交 "+receipt.count+" 个任务","Submitted "+receipt.count+" tasks",receipt.count+" 件のタスクを送信");
+        }else{
+          const created=await jobCommand({action:"activate",id:currentDraftId});
+          taskRecords.set(created.id,created);
+        }
+      }
       currentDraftId=null;
       store.set(activeDraftKey,"");
       renderTaskRows();
-      get("img-hint").textContent = "任务已提交到桌面后台；关闭浏览器不影响执行";
+      if(!batchAssets.length)get("img-hint").textContent = "任务已提交到桌面后台；关闭浏览器不影响执行";
       void refreshImageJobs();
     } catch(error) {
+      // A 4xx is a definite rejection; allow correcting and resaving the draft.
+      if(error.status>=400&&error.status<500)pendingBatchId=null;
       const message=String(error.message || error);
-      get("img-hint").textContent = "任务提交失败，草稿仍保留";
+      get("img-hint").textContent = pendingBatchId?
+        tr("提交结果未知；点击核对批次将确认原批次，不会创建重复任务","Submission uncertain; Check batch confirms the original batch without duplication","送信結果が不明です。バッチを確認して重複を防ぎます。"):
+        "任务提交失败，草稿仍保留";
       get("img-task-error").textContent = message;
       get("img-task-error").hidden = false;
       toast("error", "提交失败", message, 8500);
@@ -1362,5 +1449,6 @@
     },
     retryFromGallery:retryTask
   };
+  renderBatch();
   if (location.hash === "#images") void refresh();
 })();

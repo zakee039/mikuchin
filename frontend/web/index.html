@@ -7,7 +7,7 @@
 <link rel="icon" href="web/mikuchin-logo.svg?v=1" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css?v=20261121-header-indicators">
-<link rel="stylesheet" href="web/app.css?v=20261208-video-batch">
+<link rel="stylesheet" href="web/app.css?v=20261209-image-batch">
 <link rel="stylesheet" href="web/mobile.css?v=20261103-2">
 <link rel="stylesheet" href="web/image-api.css?v=20261207-reference-viewer">
 <link rel="stylesheet" href="web/gallery.css?v=20261208-video-tabs">
@@ -294,7 +294,8 @@
           <label class="img-standard-field" hidden><select id="img-standard-size" hidden aria-label="标准尺寸"></select></label>
         </div>
         <p class="muted small" id="img-resolution-hint" role="status" hidden></p>
-        <div class="img-reference">
+        <div class="img-reference-pair">
+        <div class="img-reference img-reference-fixed">
           <div class="img-reference-head"><strong>参考图</strong>
             <label class="st-btn st-btn--secondary img-ref-upload" for="img-ref-file">上传图片</label>
             <input type="file" id="img-ref-file" accept="image/png,image/jpeg,image/webp" multiple hidden>
@@ -303,12 +304,19 @@
           <div class="img-ref-actions"><span class="muted small" id="img-ref-hint">上传参考图后，将根据当前模型选择使用方式。</span>
             <button type="button" class="st-btn st-btn--secondary" id="img-ref-convert" hidden>立即转换</button></div>
         </div>
+        <div class="img-reference img-reference-batch">
+          <div class="img-reference-head"><strong>批量参考</strong><button class="st-btn st-btn--secondary" type="button" id="img-batch-toggle" data-i18n-ignore>上传压缩包</button><input type="file" id="img-batch-file" accept=".zip,.7z,.rar,.tar,.gz,.tgz,.bz2,.tbz2,.xz,.txz,application/zip,application/x-7z-compressed,application/vnd.rar,application/x-tar" hidden></div>
+          <div id="img-batch-preview" class="img-batch-preview"></div>
+          <div id="img-batch-count" class="muted small" aria-live="polite" data-i18n-ignore>共有：0 张合规图片</div>
+          <div id="img-batch-warning" class="muted small" role="status" data-i18n-ignore hidden></div>
+        </div>
+        </div>
         <input type="hidden" id="img-extra-prompt" value="">
         <div class="img-actions"><div class="img-task-details" role="status" aria-live="polite">
           <div class="img-task-line"><span class="composer-hint" id="img-hint">等待生成</span>
             <span id="img-elapsed" class="img-elapsed" hidden>00:00</span></div>
           <div id="img-task-error" class="img-task-error" hidden></div>
-        </div><button type="submit" class="st-btn st-btn--primary" id="img-go">生成</button></div>
+        </div><button type="submit" class="st-btn st-btn--primary" id="img-go" data-i18n-ignore>生成</button></div>
       </form>
       <section class="st-card img-job-panel" aria-labelledby="img-job-heading">
         <div class="img-job-head">
@@ -946,7 +954,7 @@
   </div>
 </div>
 <div class="st-toasts" id="toasts" aria-live="polite"></div>
-<script src="web/versions.js?v=0.7.1-v0.2.20-poly.12"></script>
+<script src="web/versions.js?v=0.7.2-v0.2.20-poly.12"></script>
 <script src="web/chat-capabilities.js?v=20261121-no-answer-cap"></script>
 <script src="web/native-tool-client.js?v=20261208-preserve-preamble"></script>
 <script src="web/native-header-status.js?v=20261121-unified-header"></script>
@@ -955,7 +963,7 @@
 <script src="web/chat-api-settings.js?v=20261207-chat-model-theme"></script>
 <script src="web/image-resolution.js?v=20261208-material-r2v-layout"></script>
 <script src="web/disk-images.js?v=20261208-reference"></script>
-<script src="web/auth-images.js?v=20261208-r2v"></script>
+<script src="web/auth-images.js?v=20261209-image-batch"></script>
 <script src="web/disk-cache-settings.js?v=20261207-disk-cache"></script>
 <script src="web/chat-image-viewer.js?v=20261121-readonly"></script>
 <script src="web/reference-normalize.js?v=20261121-reference-normalize"></script>
@@ -963,12 +971,12 @@
   <header><h3 id="img-job-log-title">任务日志</h3><form method="dialog"><button type="submit" aria-label="关闭任务日志">关闭</button></form></header>
   <div class="img-job-log-body"><p class="muted small"></p><pre></pre></div>
 </dialog>
-<script src="web/image-studio.js?v=20261208-video-batch"></script>
+<script src="web/image-studio.js?v=20261209-v072"></script>
 <script src="web/reference-library.js?v=20261208-video-v2"></script>
-<script src="web/video-studio.js?v=20261208-video-batch"></script>
+<script src="web/video-studio.js?v=20261209-v072"></script>
 <script src="web/sessions.js?v=20261121-native-switch-fix"></script>
 <script src="web/characters.js?v=20261121-api-hide-runtime"></script>
-<script src="web/i18n-data.js?v=20261126-chat-discovery"></script>
+<script src="web/i18n-data.js?v=20261209-v072"></script>
 <script src="web/gallery-i18n.js?v=20261119-mobile-viewer"></script>
 <script src="web/i18n.js"></script>
 <script src="web/dropdown.js?v=20261208-model-specific-sizes"></script>

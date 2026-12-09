@@ -151,6 +151,8 @@ main {
 
 .view--settings,
 .view--images,
+.view--video,
+.view--gallery,
 .view--monitor,
 .view--about,
 .view--characters {
@@ -228,14 +230,14 @@ main {
 #mk-android-drawer-nav {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--mk-nav-count, 7), minmax(0, 1fr));
   gap: 2px;
   padding-top: 8px;
   margin-top: 4px;
   border-top: 1px solid var(--st-line-soft);
 }
 
-/* Borderless 6 bottom buttons in control drawer */
+/* Borderless dynamic bottom buttons in control drawer */
 .mk-android-nav-btn {
   display: flex;
   flex-direction: column;
@@ -297,3 +299,15 @@ main {
   font-weight: 650;
   word-break: break-all;
 }
+
+.mk-android-nav-btn span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}
+#mk-android-language .mk-language-control{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#mk-android-language select{min-width:100px}
+.view--video > .about,.view--gallery > .about{flex:0 0 auto;min-width:0}
+@media(max-width:420px){
+  .video-r2v-layout{grid-template-columns:minmax(0,1fr)}
+  .video-r2v-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .video-frame-grid{grid-template-columns:minmax(0,1fr)}
+  .video-player-dialog{max-width:calc(100vw - 20px)}
+}
+@media(max-width:350px){#mk-android-drawer-nav{grid-template-columns:repeat(4,minmax(0,1fr))}}

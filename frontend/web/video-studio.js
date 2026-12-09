@@ -814,6 +814,7 @@
   dialog.addEventListener("close",closeMedia);
   get("video-download").onclick=()=>{
     if(!mediaUrl||!mediaId)return;
+    if(window.MikuchinAndroid?.saveVideo){window.MikuchinAndroid.saveVideo(mediaId);return;}
     const a=node("a");a.href=mediaUrl;a.download="Mikuchin-"+mediaId+".mp4";document.body.append(a);a.click();a.remove();
   };
   get("video-job-tabs").addEventListener("click",e=>{

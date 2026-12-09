@@ -56,3 +56,7 @@ git status --short --branch
 `versions.json` 标识源码目标版本，但只有 GitHub Release 与相应正确构建的安装文件存在，才能宣称对应版本已正式发布。发布完成后，真实资产和 SHA256 应记录在对应版本的 `docs/RELEASE_v*.md` 和 Release 资源清单中。
 
 **注意：** 三个组件可能有各自的后续版号。Git tag 使用主程序的发布版本，不强制要求以后都同步升版；但所有版本信息必须来自唯一 manifest，且和实际二进制一致。
+
+## v0.7.2
+
+Unified main / launcher / Android 0.7.2 (702); Android navigation and batch references. APK and Launcher EXE/NSIS rebuilt and verified locally; main service reloaded. Portable 0.7.2 launcher started after safe exit; backend healthy. Not published.

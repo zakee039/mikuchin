@@ -10,15 +10,54 @@
   } catch {}
   document.documentElement.dataset.theme = "light";
 
-  const TAB_TITLES = {
-    chat: "Mikuchin",
-    images: "生图",
-    gallery: "画廊",
-    characters: "角色",
-    settings: "设置",
-    monitor: "监控",
-    about: "关于"
+  const tr = (zh, en, ja) => {
+    const lang = document.documentElement.lang;
+    return lang === "en-US" ? en : lang === "ja-JP" ? ja : zh;
   };
+  // The live web header is authoritative, including hidden capability-gated tabs.
+  // Clone its icons and translated names instead of keeping a second list of features.
+  function webTabs() {
+    return Array.from(document.querySelectorAll(".st-header .st-tab[data-tab]"))
+      .filter(b => b.dataset.tab !== "chat" && !b.hidden &&
+        document.getElementById(b.getAttribute("aria-controls") || "view-" + b.dataset.tab));
+  }
+  function tabLabel(b) { return b.textContent.trim() || b.dataset.tab; }
+  function syncDrawerNav() {
+    const nav = document.getElementById("mk-android-drawer-nav");
+    if (!nav) return;
+    const sources = webTabs();
+    // Keep the original Settings / Monitor ordering in the compact drawer.
+    const settings = sources.findIndex(b => b.dataset.tab === "settings");
+    const monitor = sources.findIndex(b => b.dataset.tab === "monitor");
+    if (settings > monitor && monitor >= 0) {
+      const [entry] = sources.splice(settings, 1);
+      sources.splice(monitor, 0, entry);
+    }
+    const signature = JSON.stringify(sources.map(b => [b.dataset.tab, tabLabel(b)]));
+    if (nav.dataset.signature !== signature) {
+      nav.dataset.signature = signature;
+      nav.replaceChildren(...sources.map(source => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "mk-android-nav-btn";
+        btn.dataset.targetTab = source.dataset.tab;
+        const icon = source.querySelector("svg");
+        if (icon) btn.append(icon.cloneNode(true));
+        const label = document.createElement("span");
+        label.dataset.i18nIgnore = "";
+        label.textContent = tabLabel(source);
+        btn.append(label);
+        btn.onclick = () => {
+          if (!source.hidden && typeof showTab === "function") showTab(source.dataset.tab);
+          setDrawerOpen(false);
+          updateTopBarAndNav();
+        };
+        return btn;
+      }));
+      nav.style.setProperty("--mk-nav-count", String(Math.max(1, sources.length)));
+    }
+    nav.setAttribute("aria-label", tr("功能导航", "Navigation", "機能ナビゲーション"));
+  }
 
   function setDrawerOpen(open) {
     const sidebar = document.getElementById("session-sidebar");
@@ -36,13 +75,21 @@
     document.documentElement.dataset.theme = "light";
     const activeTab = typeof tab !== "undefined" ? tab : "chat";
     document.body.dataset.activeTab = activeTab;
+    syncDrawerNav();
     const titleEl = document.getElementById("mk-android-title");
+    const history = document.querySelector("#mk-android-ctrl-btn span");
+    if (history) history.textContent = tr("历史", "History", "履歴");
+    const control = document.getElementById("mk-android-ctrl-btn");
+    if (control) control.setAttribute("aria-label", tr("打开控制栏", "Open navigation", "操作パネルを開く"));
+    const newButton = document.getElementById("mk-android-new-btn");
+    if (newButton) newButton.textContent = tr("＋ 新对话", "＋ New chat", "＋ 新規チャット");
     if (titleEl) {
       if (activeTab === "chat") {
         const selected = document.querySelector("#session-history .session-row.selected .session-title");
         titleEl.textContent = selected ? selected.textContent : "Mikuchin";
       } else {
-        titleEl.textContent = TAB_TITLES[activeTab] || "Mikuchin";
+        const source = webTabs().find(b => b.dataset.tab === activeTab);
+        titleEl.textContent = source ? tabLabel(source) : "Mikuchin";
       }
     }
     document.querySelectorAll(".mk-android-nav-btn").forEach((btn) => {
@@ -143,34 +190,19 @@
     const toggleBtn = document.getElementById("sidebar-toggle");
     if (toggleBtn) toggleBtn.onclick = () => setDrawerOpen(false);
 
-    // 3. Create six bottom navigation buttons inside #session-sidebar: 生图, 画廊, 角色, 设置, 监控, 关于
+    // 3. Mirror the available server tabs, including capability changes after health polling.
     if (!document.getElementById("mk-android-drawer-nav")) {
       const nav = document.createElement("nav");
       nav.id = "mk-android-drawer-nav";
-      nav.setAttribute("aria-label", "功能导航");
-      const items = [
-        ["images", "i-image", "生图"],
-        ["gallery", "i-layers", "画廊"],
-        ["characters", "i-character", "角色"],
-        ["settings", "i-settings", "设置"],
-        ["monitor", "i-activity", "监控"],
-        ["about", "i-info", "关于"]
-      ];
-      nav.innerHTML = items.map(([id, icon, label]) =>
-        `<button type="button" class="mk-android-nav-btn" data-target-tab="${id}">` +
-        `<svg class="st-icon st-icon--sm"><use href="web/sprite.svg#${icon}"/></svg>` +
-        `<span data-i18n-ignore>${label}</span></button>`
-      ).join("");
       sidebar.appendChild(nav);
-
-      nav.querySelectorAll(".mk-android-nav-btn").forEach((btn) => {
-        btn.onclick = () => {
-          const target = btn.dataset.targetTab;
-          if (target && typeof showTab === "function") showTab(target);
-          setDrawerOpen(false);
-          updateTopBarAndNav();
-        };
-      });
+      const header = document.querySelector(".st-header .st-tabs");
+      if (header) {
+        new MutationObserver(updateTopBarAndNav).observe(header, {
+          attributes: true, attributeFilter: ["hidden", "aria-selected"],
+          childList: true, characterData: true, subtree: true
+        });
+      }
+      document.addEventListener("mikuchin-language-changed", updateTopBarAndNav);
     }
 
     // 4. Clicking any historical chat in #session-history switches back to Chat view and closes drawer
@@ -281,6 +313,16 @@
       }
     }
 
+    const languageControl = document.querySelector(".st-header .mk-language-control");
+    const settingsView = document.getElementById("view-settings");
+    if (languageControl && settingsView && !document.getElementById("mk-android-language")) {
+      const card = document.createElement("div");
+      card.className = "st-card";
+      card.id = "mk-android-language";
+      const parent = settingsView.querySelector(".about") || settingsView;
+      card.append(languageControl);
+      parent.prepend(card);
+    }
     updateTopBarAndNav();
   }
 

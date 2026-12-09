@@ -15,6 +15,9 @@ import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.util.Base64
 import android.webkit.CookieManager
+import android.widget.Toast
+import java.net.HttpURLConnection
+import java.net.URL
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -42,6 +45,59 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectionProfiles: ConnectionProfiles
     private lateinit var tailscaleController: TailscaleController
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private data class VideoExport(val id: String, val origin: String, val key: String, val generation: Int)
+    private var pendingVideoExport: VideoExport? = null
+    private var exportingVideo = false
+    private val videoExportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("video/mp4")
+    ) { uri ->
+        val export = pendingVideoExport
+        pendingVideoExport = null
+        if (uri == null || export == null) return@registerForActivityResult
+        exportingVideo = true
+        thread(name = "mikuchin-video-export") {
+            var connection: HttpURLConnection? = null
+            var ok = false
+            try {
+                if (export.generation != connectGeneration.get()) throw java.io.IOException("Connection changed")
+                connection = URL(export.origin + "/v1/mikuchin/video-jobs/content/" + export.id).openConnection() as HttpURLConnection
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 15000
+                connection.readTimeout = 60000
+                connection.setRequestProperty("Authorization", "Bearer " + export.key)
+                if (connection.responseCode != 200 || connection.contentType?.substringBefore(';') != "video/mp4")
+                    throw java.io.IOException("Invalid video response")
+                val limit = 128L * 1024 * 1024
+                val expected = connection.contentLengthLong
+                if (expected > limit || expected == 0L) throw java.io.IOException("Invalid video size")
+                connection.inputStream.use { input ->
+                    val out = contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException("Cannot open document")
+                    out.use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            if (export.generation != connectGeneration.get()) throw java.io.IOException("Connection changed")
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > limit) throw java.io.IOException("Video exceeds size limit")
+                            output.write(buffer, 0, n)
+                        }
+                        if (total < 24 || (expected >= 0 && total != expected)) throw java.io.IOException("Incomplete video")
+                    }
+                }
+                ok = true
+            } catch (_: Exception) {
+                try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) {}
+            } finally {
+                connection?.disconnect()
+                runOnUiThread {
+                    exportingVideo = false
+                    Toast.makeText(this, if (ok) "MP4 saved" else "MP4 export failed", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     private val connectGeneration = AtomicInteger(0)
     private val connectExecutor = Executors.newSingleThreadExecutor()
     private var pendingWifiBindId: String? = null
@@ -200,7 +256,17 @@ class MainActivity : ComponentActivity() {
                 fileUploadCallback?.onReceiveValue(null)
                 fileUploadCallback = filePathCallback
                 return try {
-                    fileChooserLauncher.launch(fileChooserParams.createIntent())
+                    val archive = fileChooserParams.acceptTypes.any {
+                        it.split(',').any { type ->
+                            type.trim().lowercase() in setOf(".zip", ".7z", ".rar", ".tar", "application/zip", "application/x-7z-compressed", "application/vnd.rar", "application/x-tar")
+                        }
+                    }
+                    // Document providers often label RAR/7z as application/octet-stream.
+                    val intent = if (archive) Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    } else fileChooserParams.createIntent()
+                    fileChooserLauncher.launch(intent)
                     true
                 } catch (e: Exception) {
                     fileUploadCallback = null
@@ -214,6 +280,8 @@ class MainActivity : ComponentActivity() {
                 webView.evaluateJavascript(
                     """
                     (function() {
+                      var modal = Array.from(document.querySelectorAll("dialog[open]")).pop();
+                      if (modal) { modal.close(); return true; }
                       var sb = document.getElementById("session-sidebar");
                       if (sb && sb.classList.contains("mobile-open")) {
                         document.getElementById("session-backdrop").click();
@@ -499,6 +567,20 @@ class MainActivity : ComponentActivity() {
     }
 
     inner class AndroidBridge {
+        @JavascriptInterface
+        fun saveVideo(id: String) {
+            val currentUrl = getCurrentWebViewUrlSafe()
+            if (!isAuthorizedWebUrl(currentUrl) || !Regex("[a-f0-9]{32}").matches(id)) return
+            val origin = extractOrigin(currentUrl) ?: return
+            val export = VideoExport(id, origin, secureStore.apiKey, connectGeneration.get())
+            runOnUiThread {
+                if (pendingVideoExport != null || exportingVideo || export.generation != connectGeneration.get()) return@runOnUiThread
+                pendingVideoExport = export
+                try { videoExportLauncher.launch("Mikuchin-" + id + ".mp4") }
+                catch (_: Exception) { pendingVideoExport = null }
+            }
+        }
+
         @JavascriptInterface
         fun getConnectionProfiles(): String {
             if (!isChooserPage()) return "{}"

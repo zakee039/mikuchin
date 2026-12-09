@@ -1,0 +1,18 @@
+﻿# Native Image Studio: batch references (2026-12-09)
+
+- Product stays v0.7.1; official PolyStrata v0.2.20-poly.12 pin remains unchanged.
+- Image Studio's fixed and batch reference panels use a desktop 7:3 equal-height grid. Small viewports stack. The batch panel offers a single ZIP upload/removal button, at most ten previews (nine + overflow if >10), and an authenticated original-image viewer limited to shown items.
+- ZIP import accepts up to 256 MiB compressed, 512 MiB candidate image data, 2000 archive entries, 500 valid PNG/JPEG/WebP images, 5 MiB and 16 MP per image. It ignores directories, hidden/system entries, nonimages and unreadable images, never extracts archive paths, and stores references by SHA-256 in the existing private image asset store. Removing the ZIP clears its draft references, not historical content-addressed assets. The tunnel or reverse proxy may impose a smaller upload limit.
+- A batch draft persists its reference metadata. Activation validates every item before any job is created, then atomically activates the first item using the existing draft ID and inserts other jobs. A durable receipt keyed by that draft ID prevents duplicate activation even after restart. Each job receives the ordered fixed references followed by exactly one batch reference. Batch-only first-image resolution is calculated per item. An insufficient reference capacity or invalid resolution rejects the whole batch and preserves the draft.
+- Max batch queue capacity is 1000 active tasks; ordinary submit retains its existing 80-task limit. The worker's concurrency, retry, stop and uncertainty-on-restart behavior remain unchanged. No paid requests replay automatically after an uncertain restart.
+- Verification: 121-entry isolated activation, order and idempotency, 5 new backend batch tests, 3 new web tests; real authenticated ZIP/thumbnail and browser draft restore, preview, 12 mock jobs with two references each, removal retaining fixed images. No actual paid provider requests.
+- Native admin reload operation 88fa8e3a38014f4d9ea791b87d6eddf2 completed successfully; production 15239 served new HTML and versioned JS. No version increment, tag, or release.
+
+
+## v0.7.2 follow-up
+
+- Import now detects archive and raster content, independent of image filename extensions. ZIP and TAR (including gzip/bzip2/xz) use Python; 7Z/RAR use the server's installed 7-Zip CLI with bounded output and no extraction to member paths. Missing 7-Zip returns an explicit error. Encrypted archives/members are not supported. The RAR fixture tests RAR4 stored data, not every RAR variant or a large solid archive.
+- Decodable supported raster images become PNG with EXIF orientation applied and alpha preserved; animated/multipage files use the first frame. Source cap: 64 MiB, 64 MP; normalized cap: 5 MiB, 16 MP (downscale if necessary). HEIF is only supported if the decoder is installed; vector formats requiring external renderers are excluded. Archive cap: 1 GiB, 4 GiB declared expansion, 10000 members, 1000 valid images and 1000 active batch jobs. Reverse proxies may have lower upload caps.
+- Verified 67 targeted gateway tests including real ZIP/7Z/RAR4/TAR.GZ fixtures, misnamed JPEG/JFIF/JTIF and PNG normalization, plus 149 frontend tests. Production safe reload operation 81e54eac953d45199309124144e1b9d5 completed; port 15239 serves updated archive import UI. No paid generation in verification.
+
+- Final PNG normalization strips arbitrary source metadata after applying orientation and alpha. All 8 targeted batch tests passed again; final production reload 8ac8ceed0c82422fa0949958d06072d9 completed, and port 15239 returned HTTP 200 with the expanded archive picker.

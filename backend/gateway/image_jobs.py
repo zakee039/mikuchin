@@ -28,20 +28,23 @@ try:
     from . import image_providers as providers
     from . import gallery
     from . import local_images
+    from . import image_batch
 except ImportError:  # standalone python -m unittest discover -s backend/gateway
     import image_providers as providers
     import gallery
     import local_images
+    import image_batch
 
 JOB_ID = re.compile(r"img-[a-f0-9]{24}\Z")
 CHAT_ID = re.compile(r"[a-f0-9]{32}\Z")
 REF_ID = re.compile(r"[a-f0-9]{64}\Z")
 SIZE = re.compile(r"\d{3,4}x\d{3,4}\Z")
 MAX_PENDING = 80
+MAX_BATCH_PENDING = 1000
 FIELDS = frozenset(("prompt", "positive_prompt", "natural_prompt", "negative_prompt", "extra_prompt",
                    "size", "steps", "seed", "strata_upscale", "strata_image_profile",
                    "strata_reference_mode", "strata_reference_assets", "response_format",
-                   "strata_lora_id", "strata_denoise_strength", "strata_auto_retry", "strata_retry_timeout", "strata_timeout_seconds", "strata_resolution_mode", "strata_resolution_long_edge"))
+                   "strata_lora_id", "strata_denoise_strength", "strata_auto_retry", "strata_retry_timeout", "strata_timeout_seconds", "strata_resolution_mode", "strata_resolution_long_edge", "strata_batch_reference_assets"))
 
 
 LOG = logging.getLogger("mikuchin.image-jobs")
@@ -144,6 +147,9 @@ class ImageJobStore:
             );
             CREATE INDEX IF NOT EXISTS chat_image_session
               ON chat_image_requests(session_id, created);
+            CREATE TABLE IF NOT EXISTS image_batch_submissions(
+                draft_id TEXT PRIMARY KEY, job_ids TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS worker_status(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                 pid INTEGER NOT NULL, updated REAL NOT NULL
@@ -231,7 +237,7 @@ class ImageJobStore:
         with self._db() as db:
             rows = db.execute("""SELECT id,request_json FROM jobs WHERE state='running'
                     AND phase='排队等待执行' ORDER BY created ASC LIMIT ?""",
-                              (MAX_PENDING,)).fetchall()
+                              (MAX_BATCH_PENDING,)).fetchall()
             for row in rows:
                 request=json.loads(row["request_json"])
                 if eligible is not None and not eligible(request):
@@ -337,7 +343,7 @@ class ImageJobStore:
     def _prepare(self, request):
         if not isinstance(request,dict) or set(request) - FIELDS:
             raise ValueError("invalid image request fields")
-        result = {key:val for key,val in request.items() if key in FIELDS and key != "strata_reference_assets"}
+        result = {key:val for key,val in request.items() if key in FIELDS and key not in ("strata_reference_assets", "strata_batch_reference_assets")}
         for field,limit in (("prompt",16000),("positive_prompt",12000),
                             ("natural_prompt",6000),("negative_prompt",3000),("extra_prompt",3000)):
             if not isinstance(result.get(field,""),str) or len(result.get(field,"")) > limit:
@@ -402,6 +408,22 @@ class ImageJobStore:
         result["strata_reference_assets"]=saved
         if len(json.dumps(result,ensure_ascii=False)) > 44_000:
             raise ValueError("image request too large")
+        batch = request.get("strata_batch_reference_assets", [])
+        if not isinstance(batch, list) or len(batch) > image_batch.MAX_BATCH:
+            raise ValueError("invalid batch references")
+        if batch:
+            cleaned = []
+            for item in batch:
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                    raise ValueError("invalid batch reference")
+                ident = item.get("id")
+                if not self._reference_path(ident).is_file():
+                    raise ValueError("batch reference not found")
+                w, h = item.get("w"), item.get("h")
+                if type(w) is not int or type(h) is not int or min(w,h) < 1 or w*h > 16_000_000:
+                    raise ValueError("invalid batch image dimensions")
+                cleaned.append({"id":ident,"name":item["name"][:120],"w":w,"h":h})
+            result["strata_batch_reference_assets"] = cleaned
         return result
 
     def _require_provider(self, request):
@@ -718,6 +740,8 @@ class ImageJobStore:
                                        "原图主题及细节："+previous_prompt+"\n"
                                        "用户的新修改要求："+str(request.get("prompt") or "")[:7000])[:16000]}
             prepared=self._prepare(request)
+            if prepared.get("strata_batch_reference_assets"):
+                raise ValueError("batch references are only supported in Image Studio drafts")
             if prepared.get("strata_auto_retry") or prepared.get("strata_retry_timeout"):
                 raise ValueError("automatic retries are only supported in Image Studio")
             if prepared["strata_image_profile"].startswith("local-"):
@@ -772,10 +796,75 @@ class ImageJobStore:
             return {**self._public(db.execute("SELECT * FROM jobs WHERE id=?",
                         (row["id"],)).fetchone()),"request_id":request_id}
 
+    def activate_batch(self, ident):
+        """Expand one durable draft atomically. A repeated ID cannot bill twice."""
+        ident = self._check_id(ident)
+        with self._db() as db:
+            receipt = db.execute("SELECT job_ids FROM image_batch_submissions WHERE draft_id=?", (ident,)).fetchone()
+            if receipt:
+                ids = json.loads(receipt["job_ids"])
+                return {"ids":ids,"count":len(ids)}
+            row = db.execute("SELECT * FROM jobs WHERE id=? AND state='draft' AND kind='generate'", (ident,)).fetchone()
+            if not row:
+                raise ValueError("batch draft not found")
+            snapshot = row["request_json"]
+        base = self._prepare(json.loads(snapshot))
+        batch = base.pop("strata_batch_reference_assets", [])
+        if not batch or not base.get("prompt","").strip():
+            raise ValueError("batch references and image prompt are required")
+        fixed = base["strata_reference_assets"]
+        if len(fixed) >= 8:
+            raise ValueError("reserve one reference slot for each batch image")
+        prepared = []
+        for asset in batch:
+            raw, _ = self.reference_bytes(asset["id"])
+            with Image.open(io.BytesIO(raw)) as image:
+                w,h = ImageOps.exif_transpose(image).size
+            request = {**base, "strata_reference_assets": fixed + [{"id":asset["id"],"name":asset["name"]}]}
+            if not fixed and request.get("strata_resolution_mode") == "first":
+                edge=request.get("strata_resolution_long_edge")
+                if edge is None:
+                    raise ValueError("first-image batch requires a long edge")
+                request["size"] = image_batch.first_size(w,h,edge)
+            if min(map(int,request["size"].split("x"))) < 256:
+                raise ValueError("batch image aspect ratio exceeds resolution range")
+            # Validate all before writing or activating any task.
+            service = self._require_provider(request)
+            if not request["strata_image_profile"].startswith("local-") and service["reference_mode"] != "multi" and len(fixed):
+                raise ValueError("selected API only supports one reference image")
+            prepared.append(request)
+        with self._db() as db:
+            receipt = db.execute("SELECT job_ids FROM image_batch_submissions WHERE draft_id=?", (ident,)).fetchone()
+            if receipt:
+                ids = json.loads(receipt["job_ids"])
+                return {"ids":ids,"count":len(ids)}
+            row = db.execute("SELECT state,request_json FROM jobs WHERE id=?", (ident,)).fetchone()
+            if not row or row["state"] != "draft" or row["request_json"] != snapshot:
+                raise ValueError("batch draft changed; submit again")
+            if not self.embedded_worker and not self.worker_healthy(db):
+                raise ValueError("Image Worker is not ready")
+            count = db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0]
+            if count + len(prepared) > MAX_BATCH_PENDING:
+                raise ValueError("image request queue is full")
+            first = prepared[0]
+            db.execute("""UPDATE jobs SET state='running',phase='排队等待执行',
+                request_json=?,requested_size=?,updated=?,started_at=NULL,finished_at=NULL WHERE id=?""",
+                (json.dumps(first,ensure_ascii=False),first["size"],time.time(),ident))
+            ids = [ident]
+            for request in prepared[1:]:
+                ids.append(self._insert(db,request,"running")["id"])
+            db.execute("INSERT INTO image_batch_submissions VALUES (?,?)", (ident,json.dumps(ids)))
+        if self.embedded_worker:
+            for job_id, request in zip(ids,prepared):
+                self.queue.put((job_id,request))
+            self._start_worker()
+        return {"ids":ids,"count":len(ids)}
+
     def submit(self,req):
         if not isinstance(req,dict): raise ValueError("expected image task object")
         action=req.get("action")
         if action == "stop": return self.stop(req.get("id"))
+        if action == "activate_batch": return self.activate_batch(req.get("id"))
         with self.lock:
             if action in ("draft","save_draft"):
                 if action == "draft" and req.get("id"):
@@ -825,6 +914,8 @@ class ImageJobStore:
                         prepared=self._prepare(json.loads(row["request_json"]))
                     else:
                         prepared=self._prepare(req.get("request"))
+                    if prepared.get("strata_batch_reference_assets"):
+                        raise ValueError("use batch activation for a batch draft")
                     if not (prepared.get("prompt") or "").strip():
                         raise ValueError("image prompt is required")
                     self._require_provider(prepared)

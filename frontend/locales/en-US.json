@@ -504,5 +504,7 @@
   "未返回模型，请手动填写 Model ID": "No models returned; enter the model ID manually",
   "高级设置": "Advanced settings",
   "留空使用服务商默认值": "Leave blank to use provider default",
-  "部分模型能力未提供，请按实际支持情况设置": "Some capabilities were not reported; configure them according to actual support"
+  "部分模型能力未提供，请按实际支持情况设置": "Some capabilities were not reported; configure them according to actual support",
+  "批量参考": "Batch references",
+  "视频": "Video"
 }
