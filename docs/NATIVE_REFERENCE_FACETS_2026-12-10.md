@@ -1,0 +1,7 @@
+﻿# Reference library facets and costume tag picker
+
+- Shared four-column desktop search layout: original category, first facet, second facet, text search. Compact mobile two-by-two layout. Pose uses system/classification/view; portrait uses section/hair length/style, bundled Miku style has no subfacets.
+- Costume first facet is an optional single original tag (historical: dynasty). Second facet is a compact multi-select tag popover with removable selected chips. All conditions intersect; selected tags remain active on parent filter changes. Historical third-level views are not exposed as extra filters; all source views remain available. Search, pagination and one-per-type selection remain intact.
+- Read-only metadata enrichment from retained source JSON keyed by verified catalog image path and cached per installed generation. No re-download, image rewrite, or reference ID changes. Original catalog counts verified: 1439 / 1634 / 1503.
+- 76 related backend and 159 frontend tests passed. Isolated Chromium validated three pose filters, costume multi-tag intersection with optional parent filters, chip removal, portrait filters and Miku no-subclass state. No image generation invoked.
+- Safe production reload succeeded (4a616a9547f645a8977e14fb29883130); health OK and no running jobs, live HTML/JS and authenticated facet queries verified. Main version remains 0.7.3. Included in the v0.7.3 source-tag refresh. Random batch fixed material selection uses the shared picker, but unpinned random draws still use the full category pool.

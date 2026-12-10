@@ -276,6 +276,7 @@ class ReferenceLibrary:
         self.progress = {}
         self._catalog = None
         self._local_catalog = {}
+        self._facet_catalog = None
 
     def _local_items(self):
         """Bundled portraits, with legacy local files as fallback."""
@@ -366,20 +367,83 @@ class ReferenceLibrary:
                 pool += [x[1] for x in self._local_items().values()]
             return list(dict.fromkeys(x["id"] for x in pool))
 
-    def search(self, kind, query, category, page):
+    def _facets(self, folder):
+        """Read retained source metadata once per immutable installed generation.
+
+        Join only to the verified catalog by kind and original image path. Old
+        indexes keep their original IDs; no image reads or index rewrite.
+        """
+        if folder is None:
+            return {}
+        if self._facet_catalog is not None and self._facet_catalog[0] == folder:
+            return self._facet_catalog[1]
+        result = {}
+        sources = list(DATASETS.items()) + [("costume", "costume-shisei-zh.json")]
+        for kind, filename in sources:
+            path = folder / "data" / filename
+            try:
+                if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size > 32*1024**2:
+                    continue
+                rows = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(rows, list) or len(rows) > 20000:
+                    continue
+            except (OSError, ValueError, TypeError):
+                continue
+            def clean(value):
+                return value.strip()[:240] if isinstance(value,str) else ""
+            for row in rows:
+                if not isinstance(row,dict):
+                    continue
+                tags = row.get("标签")
+                tags = sorted({clean(t) for t in tags if clean(t)}) if isinstance(tags,list) else []
+                if kind == "pose":
+                    first, second = [clean(row.get("分类"))], [clean(row.get("角度"))]
+                elif kind == "portrait":
+                    first, second = [clean(row.get("发长"))], [clean(row.get("发型名称"))]
+                elif filename == "costume-shisei-zh.json":
+                    # Only expose dynasty and remaining original tags. The
+                    # deeper per-costume views remain searchable, not a fourth facet.
+                    dynasties = {"商","周","秦","汉","魏晋","隋","唐","五代","宋","辽","金","元","明","清","民国"}
+                    first = [t for t in tags if t in dynasties]
+                    second = [t for t in tags if t not in dynasties]
+                else:
+                    first = second = tags
+                facet = (tuple(t for t in first if t), tuple(t for t in second if t))
+                views = row.get("views") if filename == "costume-shisei-zh.json" else None
+                paths = [v.get("原图") for v in views if isinstance(v,dict)] if isinstance(views,list) and views else [row.get("原图")]
+                for raw in paths:
+                    image = _path(raw,"img")
+                    if image:
+                        result[(kind,image)] = facet
+        self._facet_catalog = (folder,result)
+        return result
+
+    def search(self, kind, query, category, page, first="", second="", tags=()):
         with self.lock:
-            _, data, _ = self._current()
+            folder, data, _ = self._current()
             q = query.casefold().split()
             safe = [x for x in data.get("items", []) if x["type"] == kind]
             if kind == "portrait":
                 safe += [x[1] for x in self._local_items().values()]
+            facets = self._facets(folder)
             cats = sorted({x["category"] for x in safe})
             if "Miku style" in cats:
                 cats.remove("Miku style")
                 cats.insert(0, "Miku style")
-            matches = [x for x in safe if (not category or x["category"] == category)
+            def values(item):
+                return facets.get((kind,item.get("image")), ((),()))
+            category_pool = [x for x in safe if not category or x["category"] == category]
+            first_options = sorted({v for x in category_pool for v in values(x)[0]})
+            first_pool = [x for x in category_pool if not first or first in values(x)[0]]
+            # Do not make tags depend on the currently chosen tags: users can
+            # remove an incompatible tag or deliberately get an empty result.
+            second_options = sorted({v for x in first_pool for v in values(x)[1]})
+            matches = [x for x in first_pool
+                       if (not second or second in values(x)[1])
+                       and all(t in values(x)[1] for t in tags)
                        and all(w in x["search"].casefold() for w in q)]
-            return {"total": len(matches), "categories": cats, "page": page,
+            return {"total": len(matches), "categories": cats, "first_options": first_options,
+                    "second_options": second_options, "page": page,
                     "items": [{k: x[k] for k in ("id","name","category","prompt","type")}
                               for x in matches[(page-1)*48:page*48]]}
 

@@ -90,63 +90,150 @@
 
   const dialog=document.createElement("dialog");
   dialog.className="reference-library-dialog";
-  dialog.innerHTML='<header class="reference-heading"><strong>挑选素材</strong><div class="reference-tabs"><button class="st-btn st-btn--secondary" type="button" data-random-batch>创建批量随机任务</button><button class="st-btn st-btn--secondary" type="button" data-ref-close>关闭</button></div></header><div class="reference-tabs" role="tablist"><button type="button" class="st-btn st-btn--secondary" data-type="pose">姿势</button><button type="button" class="st-btn st-btn--secondary" data-type="costume">服装</button><button type="button" class="st-btn st-btn--secondary" data-type="portrait">人像</button></div><div class="reference-search"><input type="search" class="st-input" placeholder="搜索素材名称或标签…" aria-label="搜索素材"><div class="reference-category"><button type="button" class="reference-category-trigger st-input" aria-label="分类：全部分类" aria-haspopup="listbox" aria-expanded="false" aria-controls="reference-category-menu"><span class="reference-category-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg></span><span data-category-label>全部分类</span><span class="reference-category-chevron" aria-hidden="true"></span></button><div class="reference-category-menu" id="reference-category-menu" role="listbox" aria-label="素材分类" hidden></div></div></div><p class="muted small" data-ref-message role="status"></p><div class="reference-grid"></div><div class="reference-pages"><button type="button" class="st-btn st-btn--secondary" data-prev>上一页</button><span></span><button type="button" class="st-btn st-btn--secondary" data-next>下一页</button></div><footer class="reference-heading"><span class="muted small" data-ref-count></span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" data-clear>清空选择</button><button type="button" class="st-btn st-btn--primary" data-confirm>确认选择</button></div></footer>';
+  dialog.innerHTML='<header class="reference-heading"><strong>挑选素材</strong><div class="reference-tabs"><button class="st-btn st-btn--secondary" type="button" data-random-batch>创建批量随机任务</button><button class="st-btn st-btn--secondary" type="button" data-ref-close>关闭</button></div></header><div class="reference-tabs" role="tablist"><button type="button" class="st-btn st-btn--secondary" data-type="pose">姿势</button><button type="button" class="st-btn st-btn--secondary" data-type="costume">服装</button><button type="button" class="st-btn st-btn--secondary" data-type="portrait">人像</button></div><div class="reference-search"><div class="reference-category" data-facet="category"></div><div class="reference-category" data-facet="first"></div><div class="reference-category" data-facet="second"></div><input type="search" class="st-input" placeholder="搜索素材名称或标签…" aria-label="搜索素材"></div><p class="muted small" data-ref-message role="status"></p><div class="reference-grid"></div><div class="reference-pages"><button type="button" class="st-btn st-btn--secondary" data-prev>上一页</button><span></span><button type="button" class="st-btn st-btn--secondary" data-next>下一页</button></div><footer class="reference-heading"><span class="muted small" data-ref-count></span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" data-clear>清空选择</button><button type="button" class="st-btn st-btn--primary" data-confirm>确认选择</button></div></footer>';
   document.body.append(dialog);
-  const find=s=>dialog.querySelector(s), grid=find(".reference-grid"), query=find("input"), category=find(".reference-category"), message=find("[data-ref-message]"), confirm=find("[data-confirm]");
+  const find=s=>dialog.querySelector(s), grid=find(".reference-grid"), query=find("input"), message=find("[data-ref-message]"), confirm=find("[data-confirm]");
   let kind="pose",page=1,total=0,revision=0,searchTimer,committing=false;
   let target=null;
   const slots=()=>target?target.slots():window.MikuchinImageStudio?.referenceSlots()||0;
   const selected=new Map(), selection=window.MikuchinReferenceSelection;
   const canSelect=items=>target?items.length<=slots():window.MikuchinImageStudio.canSelectLibraryReferences(items);
-  const categoryTrigger=find(".reference-category-trigger"), categoryMenu=find(".reference-category-menu");
-  let categoryValue="", categoryOptions=[""];
-  function closeCategory(restoreFocus=false){
-    categoryMenu.hidden=true;categoryTrigger.setAttribute("aria-expanded","false");
-    if(restoreFocus)categoryTrigger.focus();
+  // All three libraries use the same three facet slots. Costume uses tags
+  // in the last slot; filters and selected reference images are independent.
+  const filters={category:"",first:"",second:"",tags:new Set()};
+  const controls={}, filterOptions={category:[],first:[],second:[]};
+  const labels={
+    category:()=>tr("全部分类","All categories","すべての分類"),
+    first:()=>kind==="costume"?tr("无","None","なし"):tr("全部一级分类","All level 1","すべての第1分類"),
+    second:()=>tr("全部二级分类","All level 2","すべての第2分類")
+  };
+  const none=()=>tr("无","None","なし");
+  const tagsLabel=()=>tr("标签","Tags","タグ");
+  const svgIcon='<span class="reference-category-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg></span>';
+  const closeMenu=(control,focus=false)=>{
+    control.menu.hidden=true;control.trigger.setAttribute("aria-expanded","false");
+    if(focus)control.trigger.focus();
+  };
+  function closeMenus(except=null){for(const control of Object.values(controls))if(control!==except)closeMenu(control);}
+  function openMenu(control){
+    if(control.trigger.disabled)return;
+    closeMenus(control);control.menu.hidden=false;control.trigger.setAttribute("aria-expanded","true");
+    if(!(kind==="costume"&&control.key==="second"))
+      (control.menu.querySelector('[aria-selected="true"]')||control.menu.firstElementChild)?.focus();
   }
-  function setCategory(value){
-    categoryValue=categoryOptions.includes(value)?value:"";
-    const label=categoryValue||"全部分类";
-    find("[data-category-label]").textContent=label;
-    categoryTrigger.setAttribute("aria-label","分类："+label);
-    for(const option of categoryMenu.querySelectorAll("[role=option]"))
-      option.setAttribute("aria-selected",String(option.dataset.value===categoryValue));
+  function refreshFilter(){clearTimeout(searchTimer);page=1;void search();}
+  function setFilter(key,value){
+    if(filters[key]===value)return;
+    filters[key]=value;
+    if(key==="category"){filters.first="";filters.second="";}
+    else if(key==="first")filters.second="";
+    // Preserve selected costume tags when other constraints change; a
+    // nonmatching intersection is visible, not silently widened.
+    closeMenus();refreshFilter();
   }
-  function setCategoryOptions(values){
-    closeCategory();
-    categoryOptions=["",...values.filter(x=>typeof x==="string"&&x)];
-    categoryMenu.replaceChildren();
-    for(const value of categoryOptions){
+  function renderDropdown(control,items){
+    const key=control.key,tagMode=key==="second"&&kind==="costume";
+    control.menu.classList.toggle("reference-tag-menu",tagMode);
+    control.trigger.setAttribute("aria-haspopup",tagMode?"dialog":"listbox");
+    control.menu.setAttribute("role",tagMode?"dialog":"listbox");
+    if(tagMode){renderTags(control,items);return;}
+    const disabled=key!=="category"&&!items.length;
+    const title=disabled?none():filters[key]||labels[key]();
+    control.label.textContent=title;
+    control.trigger.title=title;
+    control.trigger.disabled=disabled;
+    control.trigger.setAttribute("aria-label",title);
+    if(disabled)closeMenu(control);
+    const current=filters[key],focus=document.activeElement?.dataset?.value;
+    control.menu.replaceChildren();
+    for(const value of ["",...items]){
       const option=document.createElement("button");
       option.type="button";option.className="reference-category-option";option.dataset.value=value;
       option.setAttribute("role","option");option.tabIndex=-1;
-      const label=document.createElement("span");label.textContent=value||"全部分类";
+      option.setAttribute("aria-selected",String(value===current));
+      const text=document.createElement("span");text.textContent=value||labels[key]();
       const check=document.createElement("span");check.className="reference-category-check";check.setAttribute("aria-hidden","true");check.textContent="✓";
-      option.append(label,check);
-      option.onclick=()=>{setCategory(value);closeCategory(true);page=1;void search();};
-      categoryMenu.append(option);
+      option.append(text,check);
+      option.onclick=()=>{closeMenu(control,true);setFilter(key,value);};
+      control.menu.append(option);
     }
-    setCategory(categoryValue);
+    if(!control.menu.hidden&&focus!==undefined)
+      [...control.menu.querySelectorAll("[role=option]")].find(x=>x.dataset.value===focus)?.focus();
   }
-  function openCategory(){
-    if(!categoryMenu.hidden)return;
-    categoryMenu.hidden=false;categoryTrigger.setAttribute("aria-expanded","true");
-    (categoryMenu.querySelector('[aria-selected="true"]')||categoryMenu.firstElementChild)?.focus();
-  }
-  categoryTrigger.onclick=()=>categoryMenu.hidden?openCategory():closeCategory(true);
-  categoryTrigger.onkeydown=e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();openCategory();}};
-  categoryMenu.onkeydown=e=>{
-    const options=[...categoryMenu.querySelectorAll("[role=option]")], index=options.indexOf(document.activeElement);
-    if(e.key==="Escape"){e.preventDefault();e.stopPropagation();closeCategory(true);return;}
-    if(e.key==="Tab"){closeCategory(true);return;}
-    if(["ArrowDown","ArrowUp","Home","End"].includes(e.key)){
-      e.preventDefault();
-      const next=e.key==="Home"?0:e.key==="End"?options.length-1:(index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length;
-      options[next]?.focus();
+  function renderTags(control,items){
+    const selected=filters.tags;
+    control.label.textContent=items.length||selected.size?tagsLabel()+(selected.size?" ("+selected.size+")":""):none();
+    control.trigger.title=control.label.textContent;
+    control.trigger.disabled=!items.length&&!selected.size;
+    control.trigger.setAttribute("aria-label",control.label.textContent);
+    if(control.trigger.disabled)closeMenu(control);
+    const focus=document.activeElement?.dataset?.tagKey;
+    control.menu.replaceChildren();
+    const top=document.createElement("div");top.className="reference-tag-selected";
+    const chips=document.createElement("div");chips.className="reference-tag-cloud";
+    function chip(value,chosen,remove=false){
+      const b=document.createElement("button");b.type="button";b.className="reference-tag-chip";
+      b.dataset.tagKey=(remove?"remove:":"tag:")+value;b.dataset.tag=value;
+      if(!remove)b.setAttribute("aria-pressed",String(chosen));
+      const label=document.createElement("span");label.textContent=value;b.append(label);
+      if(remove){
+        const cross=document.createElement("span");cross.textContent="×";cross.className="reference-tag-remove";cross.setAttribute("aria-hidden","true");b.append(cross);
+        b.setAttribute("aria-label",tr("移除 ","Remove ","削除 ")+value);
+      }
+      b.onclick=()=>{
+        if(committing)return;
+        if(selected.has(value))selected.delete(value);else selected.add(value);
+        renderTags(control,filterOptions.second);refreshFilter();
+      };
+      return b;
     }
-  };
-  dialog.addEventListener("pointerdown",e=>{if(!category.contains(e.target))closeCategory();});
-  setCategoryOptions([]);
+    for(const value of selected)chips.append(chip(value,true,true));
+    if(!selected.size){
+      const empty=document.createElement("span");empty.className="muted small";empty.textContent=tr("未选择标签","No tags selected","タグ未選択");chips.append(empty);
+    }
+    const clear=document.createElement("button");clear.type="button";clear.className="reference-tag-clear";clear.textContent=tr("清空","Clear","クリア");
+    clear.disabled=!selected.size;clear.onclick=()=>{selected.clear();renderTags(control,filterOptions.second);refreshFilter();};
+    top.append(chips,clear);
+    const all=document.createElement("div");all.className="reference-tag-cloud reference-tag-options";
+    for(const value of items)all.append(chip(value,selected.has(value)));
+    if(!items.length){const empty=document.createElement("span");empty.className="muted small";empty.textContent=tr("当前范围没有可选标签","No tags in this scope","選択可能なタグがありません");all.append(empty);}
+    control.menu.append(top,all);
+    if(!control.menu.hidden&&focus)
+      [...control.menu.querySelectorAll("[data-tag-key]")].find(x=>x.dataset.tagKey===focus)?.focus();
+  }
+  for(const key of ["category","first","second"]){
+    const host=find('[data-facet="'+key+'"]');
+    host.innerHTML='<button type="button" class="reference-category-trigger st-input" aria-expanded="false" aria-haspopup="listbox">'+(key==="category"?svgIcon:"")+'<span data-category-label></span><span class="reference-category-chevron" aria-hidden="true"></span></button><div class="reference-category-menu" hidden></div>';
+    const trigger=host.querySelector("button"),menu=host.querySelector(".reference-category-menu");
+    const control={key,host,trigger,menu,label:trigger.querySelector("[data-category-label]")};
+    controls[key]=control;
+    menu.id="reference-facet-"+key;trigger.setAttribute("aria-controls",menu.id);
+    trigger.onclick=()=>menu.hidden?openMenu(control):closeMenu(control,true);
+    trigger.onkeydown=e=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();openMenu(control);}};
+    menu.onkeydown=e=>{
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();closeMenu(control,true);return;}
+      if(kind==="costume"&&key==="second")return;
+      if(e.key==="Tab"){closeMenu(control);return;}
+      const options=[...menu.querySelectorAll("[role=option]")],index=options.indexOf(document.activeElement);
+      if(options.length&&["ArrowDown","ArrowUp","Home","End"].includes(e.key)){
+        e.preventDefault();
+        const next=e.key==="Home"?0:e.key==="End"?options.length-1:(index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length;
+        options[next]?.focus();
+      }
+    };
+  }
+  dialog.addEventListener("pointerdown",e=>{for(const control of Object.values(controls))if(!control.host.contains(e.target))closeMenu(control);});
+  function updateFilters(data){
+    for(const [key,values] of [["category",data.categories],["first",data.first_options],["second",data.second_options]]){
+      filterOptions[key]=Array.isArray(values)?values.filter(x=>typeof x==="string"&&x):[];
+      renderDropdown(controls[key],filterOptions[key]);
+    }
+  }
+  function resetFilters(){
+    filters.category=filters.first=filters.second="";filters.tags.clear();closeMenus();
+    updateFilters({categories:[],first_options:[],second_options:[]});
+  }
+  resetFilters();
 
   const secure=()=>window.MikuchinSecureImages;
   function updateSelection(){
@@ -165,11 +252,13 @@
     for(const b of dialog.querySelectorAll("[data-type]"))b.setAttribute("aria-selected",String(b.dataset.type===kind));
     message.textContent="正在读取素材…";
     try{
-      const data=await request("/search?"+new URLSearchParams({type:kind,q:query.value,category:categoryValue,page:String(page)}));
+      const params=new URLSearchParams({type:kind,q:query.value,category:filters.category,first:filters.first,second:filters.second,page:String(page)});
+      if(kind==="costume")for(const tag of filters.tags)params.append("tag",tag);
+      const data=await request("/search?"+params);
       if(ticket!==revision||!dialog.open)return;
       total=data.total;
-      setCategoryOptions(data.categories);
-      grid.classList.toggle("reference-grid--miku",kind==="portrait"&&categoryValue==="Miku style");
+      updateFilters(data);
+      grid.classList.toggle("reference-grid--miku",kind==="portrait"&&filters.category==="Miku style");
       for(const item of data.items){
         const button=document.createElement("button");button.type="button";button.className="reference-card";button.dataset.id=item.id;
         const image=document.createElement("img");image.alt=item.name;image.loading="lazy";
@@ -195,14 +284,14 @@
       updateSelection();
     }catch(e){if(ticket===revision)message.textContent="无法读取素材："+String(e.message||e);}
   }
-  for(const b of dialog.querySelectorAll("[data-type]"))b.onclick=()=>{kind=b.dataset.type;page=1;setCategoryOptions([]);void search();};
+  for(const b of dialog.querySelectorAll("[data-type]"))b.onclick=()=>{if(kind===b.dataset.type||committing)return;kind=b.dataset.type;query.value="";resetFilters();refreshFilter();};
   query.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;void search();},180);};
   find("[data-prev]").onclick=()=>{if(page>1){page--;void search();}};
   find("[data-next]").onclick=()=>{if(page*48<total){page++;void search();}};
   find("[data-clear]").onclick=()=>{selected.clear();updateSelection();};
   find("[data-ref-close]").onclick=()=>{if(!committing)dialog.close();};
   dialog.addEventListener("cancel",e=>{if(committing)e.preventDefault();});
-  dialog.addEventListener("close",()=>{revision++;clearTimeout(searchTimer);closeCategory();resetGrid();selected.clear();});
+  dialog.addEventListener("close",()=>{revision++;clearTimeout(searchTimer);closeMenus();resetGrid();selected.clear();});
   confirm.onclick=async()=>{
     if(committing||!selected.size)return;
     committing=true;updateSelection();message.textContent="正在导入参考图…";
@@ -213,7 +302,7 @@
   async function open(custom=null){
     if(dialog.open)return;
     target=custom;
-    selected.clear();kind=custom?.kind||"pose";page=1;query.value="";setCategoryOptions([]);
+    selected.clear();kind=custom?.kind||"pose";page=1;query.value="";resetFilters();
     find("[data-random-batch]").hidden=!!custom;
     for(const b of dialog.querySelectorAll("[data-type]"))b.hidden=!!custom?.kind&&b.dataset.type!==custom.kind;
     dialog.showModal();updateSelection();await search();

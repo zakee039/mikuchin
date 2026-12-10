@@ -334,6 +334,15 @@ class ReferenceTests(unittest.TestCase):
             self.assertEqual(req("POST","/import",fixture(),origin=origin,extra={"X-Forwarded-For":"1.2.3.4"})[0],403)
             code,raw=req("POST","/import",fixture(),origin=origin)
             self.assertEqual(code,200,raw)
+            from urllib.parse import urlencode
+            url="/search?"+urlencode({"type":"pose","category":"全身单人・标准系","first":"普通"})
+            code,raw=req("GET",url)
+            self.assertEqual(code,200,raw)
+            self.assertEqual(json.loads(raw)["total"],1)
+            self.assertEqual(req("GET",url+"&tag=x")[0],400)
+            self.assertEqual(req("GET","/search?type=costume&second=x")[0],400)
+            self.assertEqual(req("GET","/search?type=costume&tag=x&tag=y")[0],200)
+
             started, release = threading.Event(),threading.Event()
             def slow_install(*args,**kwargs):
                 started.set()

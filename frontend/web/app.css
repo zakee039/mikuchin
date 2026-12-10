@@ -525,10 +525,12 @@ main { flex: 1; min-height: 0; display: flex; }
 .reference-tabs,.reference-search,.reference-pages{display:flex;gap:8px;align-items:center}
 .reference-tabs{flex-wrap:wrap}
 .reference-tabs button[aria-selected="true"]{border-color:var(--st-accent);color:var(--st-accent-text)}
-.reference-search input{flex:1;min-width:0}
-.reference-category{position:relative;flex:0 1 190px;min-width:116px;max-width:46%;z-index:5}
+.reference-search{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));align-items:stretch;position:relative;z-index:5}
+.reference-search input{width:100%;min-width:0;box-sizing:border-box}
+.reference-category{position:relative;min-width:0}
 .reference-category-trigger{display:flex;align-items:center;gap:8px;width:100%;text-align:left;cursor:pointer;border-radius:12px;color:var(--st-ink);background:var(--st-surface);font:inherit;padding-inline:10px}
-.reference-category-trigger:hover,.reference-category-trigger[aria-expanded="true"]{border-color:var(--st-accent)}
+.reference-category-trigger:not(:disabled):hover,.reference-category-trigger[aria-expanded="true"]{border-color:var(--st-accent)}
+.reference-category-trigger:disabled{opacity:.55;cursor:default}
 .reference-category-trigger [data-category-label]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .reference-category-symbol{display:flex;flex:none;width:16px;height:16px;color:var(--st-ink-2)}
 .reference-category-symbol svg{width:100%;height:100%}
@@ -536,6 +538,17 @@ main { flex: 1; min-height: 0; display: flex; }
 .reference-category-trigger[aria-expanded="true"] .reference-category-chevron{transform:rotate(225deg) translate(-2px,-2px)}
 .reference-category-menu{position:absolute;right:0;top:calc(100% + 6px);width:max-content;min-width:100%;max-width:min(300px,84vw);max-height:min(300px,40dvh);overflow:auto;background:var(--st-surface);border:1px solid var(--st-line);border-radius:12px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.14);box-sizing:border-box}
 .reference-category-menu[hidden]{display:none}
+.reference-tag-menu{width:min(460px,80vw);min-width:100%;max-width:none;max-height:min(380px,48dvh);padding:10px;overscroll-behavior:contain}
+.reference-tag-selected{display:flex;align-items:flex-start;gap:8px;padding-bottom:9px;border-bottom:1px solid var(--st-line);margin-bottom:9px}
+.reference-tag-selected .reference-tag-cloud{flex:1;min-width:0}
+.reference-tag-cloud{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.reference-tag-chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--st-line);border-radius:999px;padding:3px 8px;min-height:24px;background:var(--st-surface);color:var(--st-ink);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}
+.reference-tag-chip:hover,.reference-tag-chip:focus-visible{border-color:var(--st-accent)}
+.reference-tag-chip[aria-pressed="true"],.reference-tag-selected .reference-tag-chip{border-color:var(--st-accent);background:color-mix(in srgb,var(--st-accent) 13%,var(--st-surface));color:var(--st-accent-text)}
+.reference-tag-remove{color:#d65c5c;font-size:15px;line-height:1}
+.reference-tag-clear{border:0;background:none;color:var(--st-accent-text);font:inherit;font-size:12px;cursor:pointer;padding:4px;white-space:nowrap}
+.reference-tag-clear:disabled{opacity:.5;cursor:default}
+@media(max-width:620px){.reference-search{grid-template-columns:repeat(2,minmax(0,1fr))}.reference-tag-menu{left:0;right:auto;width:min(460px,85vw)}.reference-category-menu{left:0;right:auto}.reference-category:nth-child(2) .reference-category-menu{left:auto;right:0}}
 .reference-category-option{display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;border:0;border-radius:8px;padding:9px 11px;text-align:left;background:transparent;color:var(--st-ink);font:inherit;cursor:pointer}
 .reference-category-option:hover,.reference-category-option:focus-visible{background:var(--st-bg)}
 .reference-category-option[aria-selected="true"]{background:color-mix(in srgb,var(--st-accent) 14%,var(--st-surface));color:var(--st-accent-text);font-weight:600}

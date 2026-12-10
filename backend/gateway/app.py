@@ -660,7 +660,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 page = int(params.get("page", ["1"])[0])
                 if kind not in ("pose", "costume", "portrait") or not 1 <= page <= 1000:
                     raise ValueError("Invalid search parameters")
-                self._json(200, lib.search(kind, q, category, page))
+                first = params.get("first", [""])[0]
+                second = params.get("second", [""])[0]
+                tags = params.get("tag", [])
+                if (len(first)>240 or len(second)>240 or len(tags)>100
+                        or any(not t or len(t)>240 for t in tags)
+                        or (kind!="costume" and tags) or (kind=="costume" and second)):
+                    raise ValueError("Invalid facet parameters")
+                self._json(200, lib.search(kind, q, category, page, first, second, tags))
             else:
                 match = re.fullmatch(REFERENCE_LIBRARY + r"/(thumb|image)/([a-f0-9]{32})", path)
                 if not match:
