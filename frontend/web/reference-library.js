@@ -90,13 +90,14 @@
 
   const dialog=document.createElement("dialog");
   dialog.className="reference-library-dialog";
-  dialog.innerHTML='<header class="reference-heading"><strong>挑选素材</strong><button class="st-btn st-btn--secondary" type="button" data-ref-close>关闭</button></header><div class="reference-tabs" role="tablist"><button type="button" class="st-btn st-btn--secondary" data-type="pose">姿势</button><button type="button" class="st-btn st-btn--secondary" data-type="costume">服装</button><button type="button" class="st-btn st-btn--secondary" data-type="portrait">人像</button></div><div class="reference-search"><input type="search" class="st-input" placeholder="搜索素材名称或标签…" aria-label="搜索素材"><div class="reference-category"><button type="button" class="reference-category-trigger st-input" aria-label="分类：全部分类" aria-haspopup="listbox" aria-expanded="false" aria-controls="reference-category-menu"><span class="reference-category-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg></span><span data-category-label>全部分类</span><span class="reference-category-chevron" aria-hidden="true"></span></button><div class="reference-category-menu" id="reference-category-menu" role="listbox" aria-label="素材分类" hidden></div></div></div><p class="muted small" data-ref-message role="status"></p><div class="reference-grid"></div><div class="reference-pages"><button type="button" class="st-btn st-btn--secondary" data-prev>上一页</button><span></span><button type="button" class="st-btn st-btn--secondary" data-next>下一页</button></div><footer class="reference-heading"><span class="muted small" data-ref-count></span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" data-clear>清空选择</button><button type="button" class="st-btn st-btn--primary" data-confirm>确认选择</button></div></footer>';
+  dialog.innerHTML='<header class="reference-heading"><strong>挑选素材</strong><div class="reference-tabs"><button class="st-btn st-btn--secondary" type="button" data-random-batch>创建批量随机任务</button><button class="st-btn st-btn--secondary" type="button" data-ref-close>关闭</button></div></header><div class="reference-tabs" role="tablist"><button type="button" class="st-btn st-btn--secondary" data-type="pose">姿势</button><button type="button" class="st-btn st-btn--secondary" data-type="costume">服装</button><button type="button" class="st-btn st-btn--secondary" data-type="portrait">人像</button></div><div class="reference-search"><input type="search" class="st-input" placeholder="搜索素材名称或标签…" aria-label="搜索素材"><div class="reference-category"><button type="button" class="reference-category-trigger st-input" aria-label="分类：全部分类" aria-haspopup="listbox" aria-expanded="false" aria-controls="reference-category-menu"><span class="reference-category-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/></svg></span><span data-category-label>全部分类</span><span class="reference-category-chevron" aria-hidden="true"></span></button><div class="reference-category-menu" id="reference-category-menu" role="listbox" aria-label="素材分类" hidden></div></div></div><p class="muted small" data-ref-message role="status"></p><div class="reference-grid"></div><div class="reference-pages"><button type="button" class="st-btn st-btn--secondary" data-prev>上一页</button><span></span><button type="button" class="st-btn st-btn--secondary" data-next>下一页</button></div><footer class="reference-heading"><span class="muted small" data-ref-count></span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" data-clear>清空选择</button><button type="button" class="st-btn st-btn--primary" data-confirm>确认选择</button></div></footer>';
   document.body.append(dialog);
   const find=s=>dialog.querySelector(s), grid=find(".reference-grid"), query=find("input"), category=find(".reference-category"), message=find("[data-ref-message]"), confirm=find("[data-confirm]");
   let kind="pose",page=1,total=0,revision=0,searchTimer,committing=false;
   let target=null;
   const slots=()=>target?target.slots():window.MikuchinImageStudio?.referenceSlots()||0;
-  const selected=new Map();
+  const selected=new Map(), selection=window.MikuchinReferenceSelection;
+  const canSelect=items=>target?items.length<=slots():window.MikuchinImageStudio.canSelectLibraryReferences(items);
   const categoryTrigger=find(".reference-category-trigger"), categoryMenu=find(".reference-category-menu");
   let categoryValue="", categoryOptions=[""];
   function closeCategory(restoreFocus=false){
@@ -149,9 +150,8 @@
 
   const secure=()=>window.MikuchinSecureImages;
   function updateSelection(){
-    const capacity=slots();
-    find("[data-ref-count]").textContent="已选择 "+selected.size+" 项 · 可添加 "+capacity+" 张";
-    confirm.disabled=committing||!selected.size||selected.size>capacity;
+    find("[data-ref-count]").textContent=tr("已选择 "+selected.size+" 项 · 每类最多一项",selected.size+" selected · one per category",selected.size+" 件選択・各種類1件まで");
+    confirm.disabled=committing||!selected.size||!canSelect([...selected.values()]);
     for(const button of grid.querySelectorAll("button[data-id]")){
       button.setAttribute("aria-pressed",String(selected.has(button.dataset.id)));
       button.disabled=committing;
@@ -181,9 +181,11 @@
         button.append(image,label,cat);tile.append(button,preview);grid.append(tile);
         secure()?.observe(image,api+"/thumb/"+item.id);
         button.onclick=()=>{
-          if(selected.has(item.id))selected.delete(item.id);
-          else if(selected.size<slots())selected.set(item.id,item);
-          else{message.textContent="当前生图模型的参考图数量已达上限。";return;}
+          if(committing)return;
+          const next=selection.toggle([...selected.values()],item,!!target?.single);
+          if(!canSelect(next)){message.textContent=tr("当前模型的参考图数量已达上限。","Reference limit reached for this model.","参照画像の上限に達しました。");return;}
+          selected.clear();
+          for(const entry of next)selected.set(entry.id,entry);
           updateSelection();
         };
       }
@@ -204,16 +206,23 @@
   confirm.onclick=async()=>{
     if(committing||!selected.size)return;
     committing=true;updateSelection();message.textContent="正在导入参考图…";
-    try{if(target)await target.select([...selected.values()]);else await window.MikuchinImageStudio.selectLibraryReferences([...selected.keys()]);dialog.close();}
+    try{if(target)await target.select([...selected.values()]);else await window.MikuchinImageStudio.selectLibraryReferences([...selected.values()]);dialog.close();}
     catch(e){message.textContent=String(e.message||e);}
     finally{committing=false;updateSelection();}
   };
   async function open(custom=null){
     if(dialog.open)return;
     target=custom;
-    selected.clear();kind="pose";page=1;query.value="";setCategoryOptions([]);
+    selected.clear();kind=custom?.kind||"pose";page=1;query.value="";setCategoryOptions([]);
+    find("[data-random-batch]").hidden=!!custom;
+    for(const b of dialog.querySelectorAll("[data-type]"))b.hidden=!!custom?.kind&&b.dataset.type!==custom.kind;
     dialog.showModal();updateSelection();await search();
   }
+  find("[data-random-batch]").onclick=()=>{
+    if(committing||target)return;
+    dialog.close();
+    window.MikuchinRandomBatch?.open();
+  };
   get("img-pick-reference").onclick=()=>void open();
   window.MikuchinReferenceLibrary={refresh,open,deactivate(){if(dialog.open&&!committing)dialog.close();}};
   if(location.hash==="#settings")void refresh();

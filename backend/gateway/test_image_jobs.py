@@ -269,6 +269,77 @@ class ImageTaskTest(unittest.TestCase):
         self.assertEqual(len(result),1000)
         self.assertIn(active["id"],[x["id"] for x in result])
 
+    def test_material_type_persists_and_old_prompt_migrates(self):
+        import base64,io
+        from PIL import Image
+        out=io.BytesIO()
+        Image.new("RGB",(32,32),"blue").save(out,"PNG")
+        data="data:image/png;base64,"+base64.b64encode(out.getvalue()).decode("ascii")
+        assets=[{"name":"new","material_type":"portrait","data_url":data},
+                {"name":"old","material_prompt":"姿势参考：站姿","data_url":data},
+                {"name":"manual","data_url":data}]
+        job=self.jobs.submit({"action":"draft","request":dict(self.request,strata_reference_assets=assets)})
+        saved=self.jobs.listing(job["id"])["request"]["strata_reference_assets"]
+        self.assertEqual(saved[0]["material_type"],"portrait")
+        self.assertEqual(saved[1]["material_type"],"pose")
+        self.assertNotIn("material_type",saved[2])
+        self.assertEqual(len(saved),3)
+        with self.assertRaisesRegex(ValueError,"material type"):
+            self.jobs.submit({"action":"draft","request":dict(self.request,strata_reference_assets=[{**assets[0],"material_type":"other"}])})
+
+    def test_billing_policy_default_preserve_and_validate(self):
+        self.assertEqual(self.service["billing_mode"],"paid")
+        payload={**self.service,"api_key":"","billing_mode":"free"}
+        saved=image_providers.save_service(self.jobs,payload)
+        self.assertEqual(saved["billing_mode"],"free")
+        self.assertNotIn("api_key",saved)
+        self.assertEqual(image_providers.get(self.jobs,self.profile)["billing_mode"],"free")
+        payload.pop("billing_mode")
+        self.assertEqual(image_providers.save_service(self.jobs,payload)["billing_mode"],"free")
+        with self.assertRaisesRegex(ValueError,"billing_mode"):
+            image_providers.save_service(self.jobs,{**payload,"billing_mode":"unknown"})
+        with image_providers._LOCK:
+            raw=image_providers._read(self.jobs)
+            raw[0].pop("billing_mode")
+            image_providers._write(self.jobs,raw)
+        self.assertEqual(image_providers.list_services(self.jobs)[0]["billing_mode"],"paid")
+
+    def test_free_provider_retries_all_request_errors_with_budget(self):
+        image_providers.save_service(self.jobs,{**self.service,"api_key":"","billing_mode":"free"})
+        for error in (image_providers.ImageProviderError("uncertain async submission"),
+                      image_providers.ImageProviderTimeout("timeout"),
+                      image_providers.ImageServiceError("bad request"),
+                      ValueError("invalid provider response"),OSError("network failure")):
+            with self.subTest(error=type(error).__name__):
+                fn=mock.Mock(side_effect=error)
+                self.jobs._provider=fn
+                with mock.patch("backend.gateway.image_jobs.time.sleep"):
+                    created=self.jobs.submit({"request":dict(self.request,strata_auto_retry=3,
+                                                            strata_retry_timeout=False)})
+                    self.jobs.queue.join()
+                self.assertEqual(fn.call_count,4)
+                job=self.jobs.listing(created["id"])
+                self.assertEqual(job["state"],"failed")
+                self.assertEqual(job["result"]["retry_count"],3)
+        fn=mock.Mock(side_effect=image_providers.ImageProviderError("uncertain"))
+        self.jobs._provider=fn
+        self.jobs.submit({"request":dict(self.request,strata_auto_retry=0)})
+        self.jobs.queue.join()
+        self.assertEqual(fn.call_count,1)
+
+    def test_free_provider_user_stop_does_not_retry(self):
+        image_providers.save_service(self.jobs,{**self.service,"api_key":"","billing_mode":"free"})
+        store=ImageJobStore(self.root)
+        with mock.patch.object(store,"worker_healthy",return_value=True):
+            job=store.submit({"request":dict(self.request,strata_auto_retry=3)})
+        def failed(*args,**kwargs):
+            store.stop(job["id"])
+            raise image_providers.ImageProviderError("uncertain")
+        store._provider=mock.Mock(side_effect=failed)
+        store.execute_claimed(*store.take_pending())
+        self.assertEqual(store._provider.call_count,1)
+        self.assertEqual(store.listing(job["id"])["phase"],"已停止")
+
     def test_auto_retry_limit(self):
         fn = mock.Mock(side_effect=image_providers.RetryableImageProviderError("429"))
         self.jobs._provider = fn

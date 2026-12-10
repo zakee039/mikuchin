@@ -4,6 +4,7 @@
 (() => {
   const get = (id) => document.getElementById(id);
   const imageSizes = window.MikuchinImageSizes;
+  const materialSelection = window.MikuchinReferenceSelection;
   const fields = ["positive", "negative", "width", "height", "standard_size", "custom_width", "custom_height", "upscale", "steps", "seed", "auto_retry", "extra_prompt", "timeout_seconds"];
   const ids = Object.fromEntries(fields.map(k => [k, `img-${k.replaceAll("_", "-")}`]));
   const standardPicker = get("img-standard-size");
@@ -630,8 +631,10 @@
       strata_image_profile: current,
       strata_reference_mode: referenceMode(),
       response_format:"url",
-      strata_reference_assets: activeReferences().map(item => item.assetId ?
-        {id:item.assetId,name:item.name,material_prompt:item.materialPrompt||""} : {data_url:item.url,name:item.name,material_prompt:item.materialPrompt||""}),
+      strata_reference_assets: activeReferences().map(item => ({
+        ...(item.assetId?{id:item.assetId}:{data_url:item.url}),name:item.name,material_prompt:item.materialPrompt||"",
+        ...(materialSelection.typeOf(item)?{material_type:materialSelection.typeOf(item)}:{})
+      })),
     };
     if (chosenLora !== "none" && selected?.family === "qwen_turbo")
       request.strata_lora_id = chosenLora;
@@ -719,7 +722,8 @@
       reader.readAsDataURL(blob);
     });
     const materialPrompt=asset.material_prompt|| (asset.prompt?(({pose:"姿势参考",costume:"服装参考",portrait:"人像参考"}[asset.type]||"素材参考")+"："+asset.prompt):"");
-    return {assetId:asset.id,name:asset.name,url,objectUrl:URL.createObjectURL(blob),materialPrompt};
+    return {assetId:asset.id,name:asset.name,url,objectUrl:URL.createObjectURL(blob),materialPrompt,
+      materialType:materialSelection.typeOf({...asset,materialPrompt})};
   }
 
   async function loadTaskForm(job, restoreFromServer=true) {
@@ -1443,13 +1447,22 @@
     }
   };
   window.MikuchinImageStudio = {refresh, parseJSON,showReferenceImages,
+    randomBatchDefaults(){const r=formRequest(); const {strata_reference_assets,...request}=r;request.prompt=[r.positive_prompt.trim()||r.natural_prompt.trim(),r.extra_prompt.trim()].filter(Boolean).join('\n\n');return {request,models:catalog.map(x=>({...x}))};},
+    refreshJobs:refreshImageJobs,
     referenceSlots(){
       const mode=referenceMode();
       return Math.max(0,(mode==="multi"?8:["single","img2img","qwen_edit"].includes(mode)?1:0)-references.length);
     },
-    async selectLibraryReferences(ids){
-      if(working || importingReferences || !ids.length || ids.length>this.referenceSlots())
+    canSelectLibraryReferences(items){
+      if(!Array.isArray(items))return false;
+      if(!items.length)return true;
+      const mode=referenceMode(),limit=mode==="multi"?8:["single","img2img","qwen_edit"].includes(mode)?1:0;
+      return materialSelection.merge(references,items).length<=limit;
+    },
+    async selectLibraryReferences(items){
+      if(!Array.isArray(items)||!items.length||working||importingReferences||!this.canSelectLibraryReferences(items))
         throw Error("当前模型的参考图数量不足，请调整模型或移除已有参考图。");
+      const ids=items.map(item=>item.id);
       importingReferences=true;
       updateSubmitControls();
       const selectedModel=current;
@@ -1461,10 +1474,13 @@
         if(!response.ok || data.assets?.length!==ids.length)throw Error(data.error?.message || "素材导入失败");
         const results=await Promise.allSettled(data.assets.map(referenceFromAsset));
         loaded=results.filter(x=>x.status==="fulfilled").map(x=>x.value);
-        if(loaded.length!==ids.length || current!==selectedModel || formRevision!==selectedRevision || ids.length>this.referenceSlots())throw Error("草稿已改变或参考图读取失败，请重新选择。");
-        const total=[...references,...loaded].map(x=>x.materialPrompt||"").filter(Boolean).join("\n");
+        if(loaded.length!==ids.length || current!==selectedModel || formRevision!==selectedRevision || !this.canSelectLibraryReferences(loaded))throw Error("草稿已改变或参考图读取失败，请重新选择。");
+        const next=materialSelection.merge(references,loaded);
+        const total=next.map(x=>x.materialPrompt||"").filter(Boolean).join("\n");
         if(total.length>3000)throw Error("素材提示词总长度超出限制，请减少素材。");
-        references.push(...loaded);
+        for(const old of references)if(!next.includes(old)&&old.objectUrl)URL.revokeObjectURL(old.objectUrl);
+        for(const item of loaded)if(!next.includes(item)&&item.objectUrl)URL.revokeObjectURL(item.objectUrl);
+        references=next;
         loaded=[];
         reference=references[0]||null;
         refreshReferenceHint();

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import vm from "node:vm";
+import materialSelection from "../reference-selection.js";
 
 const studio=readFileSync(new URL("../image-studio.js",import.meta.url),"utf8");
 const dropdown=readFileSync(new URL("../dropdown.js",import.meta.url),"utf8");
@@ -62,7 +63,7 @@ test("only SDXL uses separate prompts; hidden prompts cannot affect Qwen or API 
 test("material text is derived from the currently used references, not an editable extra text area",()=>{
   const values={"img-natural":"scene","img-resolution-mode":"fixed","img-resolution-long-edge":"1024","img-upscale":"off"};
   let refs=[{assetId:"one",name:"pose",materialPrompt:"姿势参考：坐姿"},{assetId:"two",name:"clothes",materialPrompt:"服装参考：蓝色"}];
-  const ctx={model:()=>({family:"api"}),get:id=>({value:values[id]||"",checked:false}),draftSize:()=>({size:"1024x1024"}),defaultSteps:()=>8,current:"test",referenceMode:()=>"multi",activeReferences:()=>refs,chosenLora:"none"};
+  const ctx={materialSelection,model:()=>({family:"api"}),get:id=>({value:values[id]||"",checked:false}),draftSize:()=>({size:"1024x1024"}),defaultSteps:()=>8,current:"test",referenceMode:()=>"multi",activeReferences:()=>refs,chosenLora:"none"};
   vm.createContext(ctx);
   vm.runInContext(studio.match(/  const usesPromptPair = .*?;/)[0]+"\n"+studio.slice(studio.indexOf("  function formRequest()"),studio.indexOf("  async function jobCommand(")),ctx);
   assert.equal(ctx.formRequest().prompt,"scene\n\n姿势参考：坐姿\n服装参考：蓝色");

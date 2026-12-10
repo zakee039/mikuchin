@@ -703,3 +703,23 @@ main { flex: 1; min-height: 0; display: flex; }
 #img-batch-warning{overflow-wrap:anywhere}
 @media(max-width:640px){.img-reference-pair{grid-template-columns:minmax(0,1fr)}.img-batch-preview{grid-template-columns:repeat(10,minmax(0,1fr))}.img-reference-pair .img-reference-head{min-height:32px}}
 @media(max-width:400px){.img-batch-preview{grid-template-columns:repeat(5,minmax(0,1fr))}}
+
+/* Random material batch uses the same Image Studio parameter grid and buttons. */
+.random-batch-dialog{width:min(1040px,94vw);overflow:auto}
+.random-batch-dialog .img-form{margin:0}
+.random-batch-pair{grid-template-columns:minmax(0,7fr) minmax(0,3fr)}
+.random-slot-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding-top:8px}
+.random-slot{min-width:0}
+.random-slot-frame{position:relative;aspect-ratio:4/3;border:1px solid var(--st-line);border-radius:9px;overflow:hidden}
+.random-slot-pick{display:grid;place-items:center;width:100%;height:100%;border:0;background:var(--st-surface);color:var(--st-ink);cursor:pointer;padding:0}
+.random-slot-pick img{width:100%;height:100%;object-fit:contain;min-height:0}
+.random-slot-pick [hidden],.random-slot [hidden]{display:none!important}
+.random-slot-label{color:var(--st-muted);font-size:14px}
+.random-slot-clear{position:absolute;right:5px;top:5px;width:25px;height:25px;border:1px solid var(--st-line);border-radius:7px;background:var(--st-surface);color:var(--st-ink);cursor:pointer;font-size:18px;line-height:1}
+.random-slot-caption{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:5px;padding:7px 0;font-size:13px}
+.random-portrait-upload{border:0;background:none;color:var(--st-accent-text);cursor:pointer;font-size:12px;padding:0}
+.random-batch-submit{display:flex;flex-direction:column;gap:10px;justify-content:flex-start}
+.random-batch-submit [data-create]{margin-top:auto;width:100%;min-height:36px;border-radius:8px}
+.random-batch-warning{color:var(--st-muted)}
+.random-batch-dialog [data-error]:empty{display:none}
+@media(max-width:620px){.random-batch-dialog{width:96vw;padding:12px}.random-batch-pair{grid-template-columns:1fr}.random-slot-grid{gap:6px}}

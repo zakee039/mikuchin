@@ -55,3 +55,58 @@ class AsyncImageTest(unittest.TestCase):
                 self.assertEqual(json.loads((store.root/"async-remote"/("img-"+("a"*24)+".json")).read_text())["remote_id"],remote)
                 if refs:self.assertIn(b'name="image"',bodies[0])
                 else:self.assertEqual(json.loads(bodies[0])["response_format"],"url")
+
+    def test_free_retry_resumes_known_id_or_replaces_terminal_failure(self):
+        buf=io.BytesIO()
+        Image.new("RGB",(24,16),"red").save(buf,format="PNG")
+        png=buf.getvalue()
+        for failure in ("query_error","failed","missing","submit_error"):
+            with self.subTest(failure=failure):
+                posts=[]
+                queries=[]
+                class Handler(BaseHTTPRequestHandler):
+                    def log_message(self,*args): pass
+                    def reply(self,status,body,kind="application/json"):
+                        if isinstance(body,dict):body=json.dumps(body).encode()
+                        self.send_response(status)
+                        self.send_header("Content-Type",kind)
+                        self.send_header("Content-Length",str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    def do_POST(self):
+                        self.rfile.read(int(self.headers["Content-Length"]))
+                        posts.append(self.path)
+                        if failure=="submit_error" and len(posts)==1:
+                            self.reply(400,{"error":{"message":"offline error"}})
+                        else:
+                            self.reply(202,{"id":"imgjob_"+str(len(posts)),"status":"queued"})
+                    def do_GET(self):
+                        if self.path.endswith("/content"):
+                            self.reply(200,png,"image/png")
+                            return
+                        queries.append(self.path)
+                        remote=self.path.rsplit("/",1)[-1]
+                        if len(queries)==1 and failure=="query_error":
+                            self.reply(403,{"error":{"message":"temporary query error"}})
+                        elif len(queries)==1 and failure=="failed":
+                            self.reply(200,{"id":remote,"status":"failed","error":{"message":"failed"}})
+                        elif len(queries)==1 and failure=="missing":
+                            self.reply(404,{"error":{"message":"not found"}})
+                        else:
+                            self.reply(200,{"id":remote,"status":"completed"})
+                with tempfile.TemporaryDirectory() as temp, running(ThreadingHTTPServer(("127.0.0.1",0),Handler)) as port:
+                    store=SimpleNamespace(root=Path(temp))
+                    service=dict(id="api-compat-test",name="test",api_key="OFFLINE_SECRET",
+                        base_url=f"http://127.0.0.1:{port}/v1",model="fake",sizes="standard",
+                        reference_mode="multi",negative=False,seed=False,steps=False,proxy=False,
+                        connect_timeout_seconds=2,timeout_seconds=10,supports_async=True,billing_mode="free")
+                    req=dict(prompt="offline",size="1024x1024")
+                    job="img-"+("b"*24)
+                    with patch.object(p,"get",return_value=service),patch.object(p.time,"sleep"):
+                        with self.assertRaises(p.ImageProviderError):
+                            p.generate(store,req,diagnostic_id=job)
+                        result=p.generate(store,req,diagnostic_id=job)
+                    self.assertTrue(base64.b64decode(result["data"][0]["b64_json"]).startswith(b"\x89PNG"))
+                    self.assertEqual(len(posts),1 if failure=="query_error" else 2)
+                    if failure=="query_error":
+                        self.assertEqual(queries[0],queries[1])

@@ -357,6 +357,15 @@ class ReferenceLibrary:
                     "progress": dict(self.progress), "active": self.install_lock.locked(),
                     "proxy_supported": True}
 
+    def random_pool(self, kind):
+        """Snapshot the whole category, not just a picker page."""
+        with self.lock:
+            _, data, _ = self._current()
+            pool = [x for x in data.get("items", []) if x["type"] == kind]
+            if kind == "portrait":
+                pool += [x[1] for x in self._local_items().values()]
+            return list(dict.fromkeys(x["id"] for x in pool))
+
     def search(self, kind, query, category, page):
         with self.lock:
             _, data, _ = self._current()

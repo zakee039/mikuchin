@@ -509,5 +509,12 @@
   "视频": "Video",
   "一键暂停": "Pause all",
   "重试失败": "Retry failed",
-  "已暂停": "Paused"
+  "已暂停": "Paused",
+  "计费方式": "Billing mode",
+  "计费型": "Paid",
+  "非计费型": "Non-billed",
+  "非计费型 API 按自动重试次数处理所有请求异常。": "Non-billed APIs retry request errors within the configured retry budget.",
+  "创建批量随机任务": "Create random batch",
+  "清除素材": "Clear material",
+  "批次数量": "Batch count"
 }

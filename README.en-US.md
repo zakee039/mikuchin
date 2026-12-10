@@ -6,9 +6,9 @@
 
 **Self-hosted Multimodal AI Companion & Image Studio**
 
-**Main app v0.7.2** · [Download / GitHub Releases](https://github.com/zakee039/mikuchin/releases/tag/v0.7.2)
+**Main app v0.7.3** · [Download / GitHub Releases](https://github.com/zakee039/mikuchin/releases/tag/v0.7.3)
 
-**Independent versions:** main app `0.7.2` · Windows launcher `0.7.2` · Android client `0.7.2` (versionCode 702). All three components share the new version; asset availability is listed on GitHub Releases. They remain independently versioned for future changes.
+**Independent versions:** main app `0.7.3` · Windows launcher `0.7.2` · Android client `0.7.2` (versionCode 702). Only the main application was updated this release; the launcher and Android client retain their existing binaries. They remain independently versioned for future changes.
 
 [Official Site](https://mikuchin.zakee.fun) · [Personal Website](https://zakee.fun) · [Buy Me a Coffee](https://ifdian.net/a/zakee/plan)
 

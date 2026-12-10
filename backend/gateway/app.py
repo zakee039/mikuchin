@@ -1173,6 +1173,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                                             edit_previous=req.get("edit_previous",False))
                 elif action == "chat_cancel":
                     result=jobs.chat_cancel(valid_id(req.get("session_id")),req.get("request_id"))
+                elif action == "random_batch":
+                    result=jobs.random_batch(self.server.reference_library,req)
                 elif action == "upscale" or req.get("kind") == "upscale":
                     result=jobs.submit_upscale(req.get("image_id"))
                 elif action in ("delete","clear_completed"):

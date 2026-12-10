@@ -105,6 +105,8 @@
     get("mk-api-steps").checked = !!item?.steps;
     get("mk-api-chat-confirm").checked = item?.chat_confirm_each_call === true;
     get("mk-api-async").checked = item?.supports_async === true;
+    for (const radio of document.querySelectorAll('input[name="mk-api-billing"]'))
+      radio.checked = radio.value === (item?.billing_mode === "free" ? "free" : "paid");
     get("mk-api-quality").value = item?.quality || "medium";
     get("mk-api-output-format").value = item?.output_format || "jpeg";
     get("mk-api-upload-mode").value = item?.upload_mode || "chunked";
@@ -243,6 +245,7 @@
       seed: get("mk-api-seed").checked, steps: get("mk-api-steps").checked,
       chat_confirm_each_call: get("mk-api-chat-confirm").checked,
       supports_async: get("mk-api-async").checked,
+      billing_mode: document.querySelector('input[name="mk-api-billing"]:checked')?.value || "paid",
       quality: get("mk-api-quality").value,
       output_format: get("mk-api-output-format").value,
       upload_mode: get("mk-api-upload-mode").value,

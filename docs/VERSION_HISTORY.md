@@ -4,6 +4,7 @@
 
 | GitHub Release | 日期（UTC） | 主程序 | Windows Launcher | Android / versionCode | 内容 |
 |---|---|---|---|---|---|
+| `v0.7.3` (source tag; no Release) | 2026-12-10 | **0.7.3** | **0.7.2** | **0.7.2 / 702** | API billing-aware retries, random material batches, mutually exclusive reference selection and persistent material types. See `docs/RELEASE_v0.7.3.md`. |
 | `v0.7.2` | 2026-12-09 | **0.7.2** | **0.7.2** | **0.7.2 / 702** | Batch reference archives, Android video compatibility, queue controls hotfix. See `docs/RELEASE_v0.7.2.md`. |
 | `v0.7.1` (source tag; no Release) | 2026-12-08 | **0.7.1** | **0.7.1** | **0.7.1 / 701** | Media Studio refinement and ordered video drafts. |
 | `v0.7.0` (source tag; no Release) | 2026-12-08 | **0.7.0** | **0.7.0** | **0.7.0 / 700** | Native video studio, asynchronous image API and character reference tools. |

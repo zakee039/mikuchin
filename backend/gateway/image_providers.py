@@ -162,6 +162,7 @@ def public(entry):
         "timeout_seconds", "connect_timeout_seconds",
     ) if k in entry} | {"models":service_models(entry),"has_key": bool(entry.get("api_key")),
                        "supports_async": entry.get("supports_async", False) is True,
+                       "billing_mode": "free" if entry.get("billing_mode") == "free" else "paid",
                        "concurrency": entry.get("concurrency", 1),
                        "chat_confirm_each_call": entry.get("chat_confirm_each_call", False),
                        "timeout_seconds": entry.get("timeout_seconds", _READ_TIMEOUT),
@@ -226,6 +227,9 @@ def save_service(svc, payload):
         supports_async = payload.get("supports_async", (prev or {}).get("supports_async", False))
         if type(supports_async) is not bool:
             raise ImageServiceError("supports_async must be boolean")
+        billing_mode = payload.get("billing_mode", (prev or {}).get("billing_mode", "paid"))
+        if billing_mode not in ("paid", "free"):
+            raise ImageServiceError("billing_mode must be paid or free")
         proxy = payload.get("proxy", False)
         if not isinstance(proxy, bool):
             raise ImageServiceError("proxy must be a boolean")
@@ -257,6 +261,7 @@ def save_service(svc, payload):
             "steps": payload.get("steps") is True, "sizes": sizes,
             "chat_confirm_each_call": confirm,
             "supports_async": supports_async,
+            "billing_mode": billing_mode,
             "concurrency": concurrency,
             "timeout_seconds": timeout_seconds,
             "connect_timeout_seconds": connect_timeout,
@@ -293,6 +298,7 @@ def catalog(svc):
                     "negative":s["negative"],"seed":s["seed"],"supports_steps":s["steps"],
                     "model":model,"chat_confirm_each_call":s["chat_confirm_each_call"],
                     "timeout_seconds":s["timeout_seconds"],
+                    "billing_mode":s["billing_mode"],
                     "upscale_available":False,
                 })
     return result
@@ -666,38 +672,55 @@ def _network_trace(job_id, route, phase, elapsed, *, status=None, received=None,
 
 
 def _async_image(svc, service, params, refs, auth, check_cancel, stage, diagnostic_id):
-    """Explicit provider extension, one POST only. Retry GETs, never generation."""
+    """Paid: one POST only. Free: resume a known remote ID on bounded Worker retries."""
     timeout=service.get("timeout_seconds", _READ_TIMEOUT)
     connect=service.get("connect_timeout_seconds", _CONNECT_TIMEOUT)
     base=service["base_url"]+"/images/jobs"
     params={k:v for k,v in params.items() if k in ("model","prompt","size","negative_prompt","seed","steps")}
     params["response_format"]="url"
     remote=None
+    free=service.get("billing_mode")=="free"
+    receipt=None
+    binding=hashlib.sha256((service["base_url"]+"\\0"+service["id"]+"\\0"+service["model"]).encode()).hexdigest()
+    if diagnostic_id and re.fullmatch(r"img-[0-9a-f]{24}",diagnostic_id) and getattr(svc,"root",None):
+        receipt=Path(svc.root)/"async-remote"/(diagnostic_id+".json")
+        if free:
+            try:
+                saved=json.loads(receipt.read_text(encoding="utf8"))
+                candidate=saved.get("remote_id")
+                if saved.get("binding")==binding and isinstance(candidate,str) and re.fullmatch(r"imgjob_[A-Za-z0-9_-]{1,100}",candidate):
+                    remote=candidate
+            except (OSError,ValueError,AttributeError):
+                pass
+    def forget_terminal():
+        if free and receipt:
+            receipt.unlink(missing_ok=True)
     try:
         with _session(service) as session:
             check_cancel()
-            stage("正在提交异步生图任务")
-            kwargs={"json":params}
-            if refs:
-                if len(refs)>3:
-                    raise ImageProviderError("异步接口最多支持3张参考图")
-                kwargs={"data":params,"files":[("image",(f"ref-{i}.{ext}",raw,mime)) for i,(raw,mime,ext) in enumerate(refs)]}
-            with session.post(base,headers=auth,**kwargs,timeout=(connect,min(timeout,60)),stream=True,allow_redirects=False) as r:
-                if r.status_code!=202:
-                    raise ImageProviderError(_provider_error(r,_read_json_response(r),secret=service["api_key"]))
-                obj=_read_json_response(r)
-            remote=obj.get("id") if isinstance(obj,dict) else None
-            if not isinstance(remote,str) or not re.fullmatch(r"imgjob_[A-Za-z0-9_-]{1,100}",remote):
-                remote=None
-                raise ImageProviderError("异步接口未返回有效任务ID；请核对供应商，不会重发")
-            stage("远端任务已接收："+remote)
-            if diagnostic_id and re.fullmatch(r"img-[0-9a-f]{24}",diagnostic_id) and getattr(svc,"root",None):
-                folder=Path(svc.root)/"async-remote"
-                folder.mkdir(parents=True,exist_ok=True)
-                target=folder/(diagnostic_id+".json")
-                tmp=target.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"remote_id":remote,"service_id":service["id"],"model":service["model"],"created_at":time.time()}),encoding="utf-8")
-                os.replace(tmp,target)
+            if remote:
+                stage("恢复查询原异步任务："+remote)
+            else:
+                stage("正在提交异步生图任务")
+                kwargs={"json":params}
+                if refs:
+                    if len(refs)>3:
+                        raise ImageProviderError("异步接口最多支持3张参考图")
+                    kwargs={"data":params,"files":[("image",(f"ref-{i}.{ext}",raw,mime)) for i,(raw,mime,ext) in enumerate(refs)]}
+                with session.post(base,headers=auth,**kwargs,timeout=(connect,min(timeout,60)),stream=True,allow_redirects=False) as r:
+                    if r.status_code!=202:
+                        raise ImageProviderError(_provider_error(r,_read_json_response(r),secret=service["api_key"]))
+                    obj=_read_json_response(r)
+                remote=obj.get("id") if isinstance(obj,dict) else None
+                if not isinstance(remote,str) or not re.fullmatch(r"imgjob_[A-Za-z0-9_-]{1,100}",remote):
+                    remote=None
+                    raise ImageProviderError("异步接口未返回有效任务ID；"+("将按重试设置处理" if free else "请核对供应商，不会重发"))
+                stage("远端任务已接收："+remote)
+                if receipt:
+                    receipt.parent.mkdir(parents=True,exist_ok=True)
+                    tmp=receipt.with_suffix(".tmp")
+                    tmp.write_text(json.dumps({"remote_id":remote,"service_id":service["id"],"model":service["model"],"binding":binding,"created_at":time.time()}),encoding="utf-8")
+                    os.replace(tmp,receipt)
             deadline=time.monotonic()+timeout
             url=base+"/"+remote
             completed=False
@@ -708,6 +731,8 @@ def _async_image(svc, service, params, refs, auth, check_cancel, stage, diagnost
                         if r.status_code in (429,500,502,503,504,409):
                             stage("异步查询或下载暂时失败，继续原任务")
                         elif r.status_code!=200:
+                            if not completed and r.status_code in (404,410):
+                                forget_terminal()
                             raise ImageProviderError(_provider_error(r,_read_json_response(r),secret=service["api_key"]))
                         elif completed:
                             if not r.headers.get("Content-Type","").lower().startswith("image/"):
@@ -724,6 +749,7 @@ def _async_image(svc, service, params, refs, auth, check_cancel, stage, diagnost
                                 stage("远端生成完成，正在下载成图")
                                 continue
                             if state=="failed":
+                                forget_terminal()
                                 raise ImageProviderError(_provider_error(r,status,secret=service["api_key"]))
                             if state not in ("queued","in_progress"):
                                 raise ImageProviderError("未知异步任务状态")
@@ -733,7 +759,7 @@ def _async_image(svc, service, params, refs, auth, check_cancel, stage, diagnost
                 time.sleep(2)
             raise ImageProviderError("异步查询超时；远端任务可能仍在运行："+remote)
     except (requests.RequestException,ValueError,OSError):
-        raise ImageProviderError("异步请求异常；不会自动重新提交"+("，远端ID："+remote if remote else "，请核对供应商")) from None
+        raise ImageProviderError("异步请求异常；"+("将按重试设置处理" if free else "不会自动重新提交")+("，远端ID："+remote if remote else "，请核对供应商")) from None
 
 
 def generate(svc, req, *, ident=None, on_status=None, diagnostic_id=None):

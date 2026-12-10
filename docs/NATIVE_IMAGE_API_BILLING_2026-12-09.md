@@ -1,0 +1,7 @@
+﻿# Image API billing policy (v0.7.2)
+
+- New billing_mode is independent of supports_async. Legacy or unknown values default to paid; the existing server service was explicitly configured free through the authenticated settings API, while other services remain paid.
+- The free policy retries provider/request failures (including timeouts without the timeout opt-in, invalid provider responses, submission errors and parameter/auth errors) within the configured automatic retry budget. Cancellation stops retrying. No infinite retry and no automatic replay after a Worker restart. The paid policy retains the previous conservative rules.
+- When the same non-billed asynchronous job already has a valid remote ID bound to its endpoint/model, the next automatic attempt resumes polling it. A confirmed failed/expired remote task clears the receipt; subsequent attempts may submit again. A missing receipt may cause repeated generation at the provider. This is not a provider-level exactly-once guarantee.
+- Offline tests: 54 targeted backend tests and 152 frontend tests passed, including real loopback HTTP async fixtures. Production Gateway/Worker reloaded safely and authenticated config/readback confirmed server=free, other services=paid, health failures=0. No live image generation was triggered.
+- Previous queue hotfix tag v0.7.2 was separately updated to 6e7f390. The billing feature is a local source change; no new version, tag or Release asset changes were requested for it.

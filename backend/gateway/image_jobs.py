@@ -17,6 +17,8 @@ import io
 import json
 import re
 import secrets
+import random
+import math
 import sqlite3
 import threading
 import time
@@ -404,7 +406,13 @@ class ImageJobStore:
             material_prompt=item.get("material_prompt","")
             if not isinstance(material_prompt,str) or len(material_prompt)>3000:
                 raise ValueError("invalid material prompt")
-            saved.append({"id":ident,"name":name[:120],**({"material_prompt":material_prompt} if material_prompt else {})})
+            material_type=item.get("material_type","")
+            if not isinstance(material_type,str) or material_type not in ("","pose","costume","portrait"):
+                raise ValueError("invalid material type")
+            if not material_type:
+                material_type={"姿势参考":"pose","服装参考":"costume","人像参考":"portrait"}.get(material_prompt.partition("：")[0],"")
+            saved.append({"id":ident,"name":name[:120],**({"material_prompt":material_prompt} if material_prompt else {}),
+                          **({"material_type":material_type} if material_type else {})})
         result["strata_reference_assets"]=saved
         if len(json.dumps(result,ensure_ascii=False)) > 44_000:
             raise ValueError("image request too large")
@@ -878,6 +886,115 @@ class ImageJobStore:
             return {**self._public(db.execute("SELECT * FROM jobs WHERE id=?",
                         (row["id"],)).fetchone()),"request_id":request_id}
 
+    def random_batch(self, library, req):
+        """Freeze random combinations and submit all or none, with a stable receipt."""
+        token=req.get("request_id")
+        if not isinstance(token,str) or not CHAT_ID.fullmatch(token):
+            raise ValueError("invalid random batch request ID")
+        receipt_id="random-"+token
+        def receipt(db):
+            row=db.execute("SELECT job_ids FROM image_batch_submissions WHERE draft_id=?",(receipt_id,)).fetchone()
+            if row:
+                ids=json.loads(row["job_ids"])
+                return {"ids":ids,"count":len(ids)}
+        count=req.get("count")
+        slots=req.get("slots")
+        if type(count) is not int or not 1<=count<=MAX_BATCH_PENDING:
+            raise ValueError("batch count must be between 1 and 1000")
+        if not isinstance(slots,dict) or set(slots)!={"pose","costume","portrait"}:
+            raise ValueError("three material slots are required")
+        with self._db() as db:
+            existing=receipt(db)
+            if existing:return existing
+            if not self.embedded_worker and not self.worker_healthy(db):
+                raise ValueError("Image Worker is not ready")
+            if db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0]+count>MAX_BATCH_PENDING:
+                raise ValueError("image request queue is full")
+        base=self._prepare(req.get("request"))
+        if base.get("strata_reference_assets") or base.get("strata_batch_reference_assets") or not base.get("prompt","").strip():
+            raise ValueError("random batch requires its own prompt and three material slots")
+        base["strata_reference_mode"]="multi"
+        service=self._require_provider(base)
+        if base["strata_image_profile"].startswith("local-") or service.get("reference_mode")!="multi":
+            raise ValueError("random batch requires a model accepting three reference images")
+        kinds=("pose","costume","portrait")
+        prefixes=("姿势参考","服装参考","人像参考")
+        cached={}
+        prepared=[]
+        with library.lock:
+            pools=[]
+            for kind in kinds:
+                slot=slots[kind]
+                if slot is None:
+                    pool=library.random_pool(kind)
+                    if not pool:raise ValueError("素材库缺少 "+kind+" 素材")
+                elif isinstance(slot,dict) and set(slot)=={"id"}:
+                    ident=slot["id"]
+                    if not isinstance(ident,str) or not CHAT_ID.fullmatch(ident) or library.entry(ident)["type"]!=kind:
+                        raise ValueError("incorrect material category")
+                    pool=[ident]
+                elif kind=="portrait" and isinstance(slot,dict) and set(slot)=={"data_url"}:
+                    ident=self._store_ref(slot["data_url"])
+                    raw,_=self.reference_bytes(ident)
+                    normalized=image_batch.normalize(raw)
+                    if not normalized:raise ValueError("invalid uploaded portrait")
+                    data,w,h=normalized
+                    asset=self._store_ref("data:image/png;base64,"+base64.b64encode(data).decode("ascii"))
+                    cached[(kind,"upload")]=({"id":asset,"name":"上传人像","material_prompt":"","material_type":"portrait"},w,h)
+                    pool=["upload"]
+                else:raise ValueError("invalid material slot")
+                pools.append(pool)
+            def asset(kind,ident,prefix):
+                key=(kind,ident)
+                if key not in cached:
+                    entry=library.entry(ident)
+                    raw,_=library.image(ident)
+                    normalized=image_batch.normalize(raw)
+                    if not normalized:raise ValueError("素材不可解码："+entry["name"])
+                    data,w,h=normalized
+                    ref=self._store_ref("data:image/png;base64,"+base64.b64encode(data).decode("ascii"))
+                    cached[key]=({"id":ref,"name":entry["name"][:120],"material_type":kind,
+                                  "material_prompt":prefix+"："+entry["prompt"] if entry["prompt"] else ""},w,h)
+                return cached[key]
+            total=math.prod(map(len,pools))
+            rng=random.SystemRandom()
+            # Sample unique combinations first; repeat only when the pool is exhausted.
+            indices=[]
+            while len(indices)<count:
+                indices.extend(rng.sample(range(total),min(total,count-len(indices))))
+            for index in indices:
+                chosen=[]
+                for pool in reversed(pools):
+                    index,j=divmod(index,len(pool))
+                    chosen.append(pool[j])
+                items=[asset(k,i,p) for k,i,p in zip(kinds,reversed(chosen),prefixes)]
+                refs=[x[0] for x in items]
+                prompt="\n".join(x["material_prompt"] for x in refs if x["material_prompt"])
+                request={**base,"strata_reference_assets":refs,
+                         "prompt":"\n\n".join(x for x in (base["prompt"],prompt) if x)}
+                if request.get("strata_resolution_mode")=="first":
+                    edge=request.get("strata_resolution_long_edge")
+                    if edge is None:raise ValueError("missing long edge")
+                    request["size"]=image_batch.first_size(items[0][1],items[0][2],edge)
+                request=self._prepare(request)
+                if min(map(int,request["size"].split("x")))<256:
+                    raise ValueError("random material aspect ratio exceeds resolution range")
+                self._require_provider(request)
+                prepared.append(request)
+        with self._db() as db:
+            existing=receipt(db)
+            if existing:return existing
+            if not self.embedded_worker and not self.worker_healthy(db):
+                raise ValueError("Image Worker is not ready")
+            if db.execute("SELECT COUNT(*) FROM jobs WHERE state='running'").fetchone()[0]+count>MAX_BATCH_PENDING:
+                raise ValueError("image request queue is full")
+            ids=[self._insert(db,r,"running")["id"] for r in prepared]
+            db.execute("INSERT INTO image_batch_submissions VALUES (?,?)",(receipt_id,json.dumps(ids)))
+        if self.embedded_worker:
+            for ident,request in zip(ids,prepared):self.queue.put((ident,request))
+            self._start_worker()
+        return {"ids":ids,"count":len(ids)}
+
     def activate_batch(self, ident):
         """Expand one durable draft atomically. A repeated ID cannot bill twice."""
         ident = self._check_id(ident)
@@ -1106,15 +1223,23 @@ class ImageJobStore:
                 retry_count = 0
                 while True:
                     if self.cancelled(ident): return
+                    # Default unknown and legacy providers to the paid policy.
+                    service_before=providers.get(self,request["strata_image_profile"]) if not local else None
+                    free_before=bool(service_before and service_before.get("billing_mode")=="free")
                     try:
                         if local:
                             response=local_images.generate(self,payload,on_status=status,diagnostic_id=ident)
                         else:
                             response=self._provider(self,payload,on_status=status,diagnostic_id=ident)
                         break
-                    except (providers.ImageProviderError, local_images.LocalImageError) as exc:
+                    except (providers.ImageProviderError, providers.ImageServiceError,
+                            local_images.LocalImageError, ValueError, OSError) as exc:
+                        service_after=providers.get(self,request["strata_image_profile"]) if free_before else None
+                        free=bool(free_before and service_after and service_after.get("billing_mode")=="free"
+                                  and service_before.get("base_url")==service_after.get("base_url")
+                                  and service_before.get("model")==service_after.get("model"))
                         retryable = (isinstance(exc, local_images.LocalImageError) if local else
-                                     isinstance(exc, providers.RetryableImageProviderError) or
+                                     free or isinstance(exc, providers.RetryableImageProviderError) or
                                      (request.get("strata_retry_timeout", False) and isinstance(exc, providers.ImageProviderTimeout)))
                         if self.cancelled(ident): return
                         if not retryable or retry_count >= retries:

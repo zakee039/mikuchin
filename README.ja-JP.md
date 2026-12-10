@@ -6,9 +6,9 @@
 
 **ローカル・マルチモーダル AI コンパニオン＆画像制作ワークスペース**
 
-**メインアプリ v0.7.2** · [ダウンロード / GitHub Releases](https://github.com/zakee039/mikuchin/releases/tag/v0.7.2)
+**メインアプリ v0.7.3** · [ダウンロード / GitHub Releases](https://github.com/zakee039/mikuchin/releases/tag/v0.7.3)
 
-**個別バージョン：**メインアプリ `0.7.2` · Windows ランチャー `0.7.2` · Android クライアント `0.7.2`（versionCode 702）。今回は全 3 コンポーネントのバージョンを統一しました。配布状況は GitHub Releases を参照してください。 以降のバージョンは個別に管理し、versions.json に記録します。
+**個別バージョン：**メインアプリ `0.7.3` · Windows ランチャー `0.7.2` · Android クライアント `0.7.2`（versionCode 702）。今回はメインアプリのみ更新。ランチャーと Android は既存バイナリを継続使用します。以降のバージョンは個別に管理し、versions.json に記録します。
 
 [公式サイト](https://mikuchin.zakee.fun) · [個人サイト](https://zakee.fun) · [Buy Me a Coffee](https://ifdian.net/a/zakee/plan)
 
