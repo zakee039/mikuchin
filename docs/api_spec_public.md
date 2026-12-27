@@ -38,7 +38,7 @@
 
 ## 3. 图像生成 / 编辑接口
 
-支持 **0–3 张参考图** 自动适配：0 张走文生图，1–3 张走多图参考编辑/合成。
+支持 **0–8 张参考图** 自动适配：0 张走文生图，1–8 张走多图参考编辑/合成。
 
 ### 3.1 同步接口（OpenAI Images API 兼容）
 - `POST /v1/images/edits`
@@ -50,7 +50,7 @@
 | :--- | :--- | :---: | :--- | :--- |
 | `prompt` | string | 是 | - | 正向提示词 |
 | `model` | string | 否 | `qwen-image-2.1` | 见第 2 节图像模型列表 |
-| `image` / `images` / `image[]` / `image1`~`image3` | File / string / array | 否 | 无 | 0–3 张参考图。Multipart 传文件；JSON 支持 `data:image/...;base64,...`、纯 Base64 或 `http(s)://` 图片 URL |
+| `image` / `images` / `image[]` / `image1`~`image3` | File / string / array | 否 | 无 | 0–8 张参考图。Multipart 可重复传 image 字段；JSON 支持 `data:image/...;base64,...`、纯 Base64 或 `http(s)://` 图片 URL |
 | `negative_prompt` | string | 否 | `""` | 负向提示词 |
 | `size` | string | 否 | `1024x1024` | 输出尺寸（如 `1024x1024`、`768x1152`），自动对齐 32 倍数（范围 `256`–`2048`） |
 | `steps` | integer | 否 | 按模型默认 | 采样步数 |

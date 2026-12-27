@@ -358,14 +358,25 @@ class ReferenceLibrary:
                     "progress": dict(self.progress), "active": self.install_lock.locked(),
                     "proxy_supported": True}
 
-    def random_pool(self, kind):
-        """Snapshot the whole category, not just a picker page."""
+    def random_pool(self, kind, filters=None):
+        """Use the same full, unpaginated intersection as the picker."""
+        if kind not in DATASETS:
+            raise ValueError("invalid random material category")
+        if filters is None:
+            filters = {}
+        if not isinstance(filters,dict) or set(filters)-{"category","first","second","tags","q"}:
+            raise ValueError("invalid random material filters")
+        category,first,second,q = (filters.get(k,"") for k in ("category","first","second","q"))
+        tags=filters.get("tags",[])
+        if (any(not isinstance(v,str) or len(v)>limit for v,limit in
+                ((category,100),(first,240),(second,240),(q,200)))
+                or not isinstance(tags,list) or len(tags)>100
+                or any(not isinstance(t,str) or not t or len(t)>240 for t in tags)
+                or (kind!="costume" and tags) or (kind=="costume" and second)):
+            raise ValueError("invalid random material filters")
         with self.lock:
-            _, data, _ = self._current()
-            pool = [x for x in data.get("items", []) if x["type"] == kind]
-            if kind == "portrait":
-                pool += [x[1] for x in self._local_items().values()]
-            return list(dict.fromkeys(x["id"] for x in pool))
+            matches,_ = self._matching(kind,q,category,first,second,tags)
+            return list(dict.fromkeys(x["id"] for x in matches))
 
     def _facets(self, folder):
         """Read retained source metadata once per immutable installed generation.
@@ -418,34 +429,37 @@ class ReferenceLibrary:
         self._facet_catalog = (folder,result)
         return result
 
+    def _matching(self, kind, query, category, first, second, tags):
+        folder, data, _ = self._current()
+        q = query.casefold().split()
+        safe = [x for x in data.get("items", []) if x["type"] == kind]
+        if kind == "portrait":
+            safe += [x[1] for x in self._local_items().values()]
+        facets = self._facets(folder)
+        cats = sorted({x["category"] for x in safe})
+        if "Miku style" in cats:
+            cats.remove("Miku style")
+            cats.insert(0, "Miku style")
+        def values(item):
+            return facets.get((kind,item.get("image")), ((),()))
+        category_pool = [x for x in safe if not category or x["category"] == category]
+        first_options = sorted({v for x in category_pool for v in values(x)[0]})
+        first_pool = [x for x in category_pool if not first or first in values(x)[0]]
+        # Do not make tags depend on the currently chosen tags: users can
+        # remove an incompatible tag or deliberately get an empty result.
+        second_options = sorted({v for x in first_pool for v in values(x)[1]})
+        matches = [x for x in first_pool
+                   if (not second or second in values(x)[1])
+                   and all(t in values(x)[1] for t in tags)
+                   and all(w in x["search"].casefold() for w in q)]
+        return matches, {"categories":cats,"first_options":first_options,"second_options":second_options}
+
     def search(self, kind, query, category, page, first="", second="", tags=()):
         with self.lock:
-            folder, data, _ = self._current()
-            q = query.casefold().split()
-            safe = [x for x in data.get("items", []) if x["type"] == kind]
-            if kind == "portrait":
-                safe += [x[1] for x in self._local_items().values()]
-            facets = self._facets(folder)
-            cats = sorted({x["category"] for x in safe})
-            if "Miku style" in cats:
-                cats.remove("Miku style")
-                cats.insert(0, "Miku style")
-            def values(item):
-                return facets.get((kind,item.get("image")), ((),()))
-            category_pool = [x for x in safe if not category or x["category"] == category]
-            first_options = sorted({v for x in category_pool for v in values(x)[0]})
-            first_pool = [x for x in category_pool if not first or first in values(x)[0]]
-            # Do not make tags depend on the currently chosen tags: users can
-            # remove an incompatible tag or deliberately get an empty result.
-            second_options = sorted({v for x in first_pool for v in values(x)[1]})
-            matches = [x for x in first_pool
-                       if (not second or second in values(x)[1])
-                       and all(t in values(x)[1] for t in tags)
-                       and all(w in x["search"].casefold() for w in q)]
-            return {"total": len(matches), "categories": cats, "first_options": first_options,
-                    "second_options": second_options, "page": page,
-                    "items": [{k: x[k] for k in ("id","name","category","prompt","type")}
-                              for x in matches[(page-1)*48:page*48]]}
+            matches,options=self._matching(kind,query,category,first,second,tags)
+            return {"total":len(matches), **options, "page":page, "random_batch_features":3,
+                    "items":[{k:x[k] for k in ("id","name","category","prompt","type")}
+                             for x in matches[(page-1)*48:page*48]]}
 
     def image(self, ident, thumbnail=False):
         with self.lock:

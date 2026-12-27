@@ -633,7 +633,8 @@
       response_format:"url",
       strata_reference_assets: activeReferences().map(item => ({
         ...(item.assetId?{id:item.assetId}:{data_url:item.url}),name:item.name,material_prompt:item.materialPrompt||"",
-        ...(materialSelection.typeOf(item)?{material_type:materialSelection.typeOf(item)}:{})
+        ...(materialSelection.typeOf(item)?{material_type:materialSelection.typeOf(item)}:{}),
+        ...(item.materialPlaceholder?{material_placeholder:true}:{})
       })),
     };
     if (chosenLora !== "none" && selected?.family === "qwen_turbo")
@@ -723,7 +724,7 @@
     });
     const materialPrompt=asset.material_prompt|| (asset.prompt?(({pose:"姿势参考",costume:"服装参考",portrait:"人像参考"}[asset.type]||"素材参考")+"："+asset.prompt):"");
     return {assetId:asset.id,name:asset.name,url,objectUrl:URL.createObjectURL(blob),materialPrompt,
-      materialType:materialSelection.typeOf({...asset,materialPrompt})};
+      materialType:materialSelection.typeOf({...asset,materialPrompt}),materialPlaceholder:asset.material_placeholder===true};
   }
 
   async function loadTaskForm(job, restoreFromServer=true) {

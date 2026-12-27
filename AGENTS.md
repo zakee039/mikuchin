@@ -6,6 +6,15 @@
 - 正式入口为 `runtime/tauri-target/debug/mikuchin.exe`，用户数据保存在 `user/`。旧版迁移工具、旧模型测试配置和预览构建入口已移除。测试使用 `backend/gateway`、`tests` 及前端各自的测试目录。
 
 
+## 2026-12-27 v0.7.5
+
+- 主程序、Windows 启动器和 Android 统一为 0.7.5，Android versionCode 为 705。沿用 PolyStrata `v0.2.20-poly.18`，详见 `docs/RELEASE_v0.7.5.md`。正式入口已在安全退出后更新，发布资产使用优化构建的 EXE、NSIS 和原证书签名的 APK。
+
+## 2026-12-27 PolyStrata poly.18
+
+- 正式子模块已切换至 `v0.2.20-poly.18` / `1d358f5cc985e559ff9ec0517c23836cb659e4a5`，官方源码无改动。Windows CUDA 引擎位于 `runtime/polystrata-v0.2.20-poly.18/prebuilt/`。切换引擎时的产品版本为 0.7.4 / 704。
+- Gemma 26B、Qwen4 35B 和 Swift Qwen 均通过隔离实测。正式 Gemma 已加载 131072 上下文，按原设置空闲 900 秒后卸载。三套配置仍依赖旧 tokenizer 目录。切换备份位于 `runtime/polystrata-v0.2.20-poly.18/pre-deploy-backup/`，详见 `docs/NATIVE_POLYSTRATA_V0220_POLY18_2026-12-27.md`。
+
 ## 2026-12-08 v0.7.0 and PolyStrata poly.12
 
 - Main, Launcher, Android 0.7.0 / 700. Official pin v0.2.20-poly.12 / 461eeedf3863208539302fe731624cfc2dbfd16e; official Windows archive SHA-256 verified. Gemma 26B real 131072-context text, SSE, CPU vision, automatic tool calling and KV save/unload/load/restore pass. Other registered models retain their previous inference settings; new opt-in engine features remain disabled.

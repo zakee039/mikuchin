@@ -60,3 +60,10 @@
 #content{overscroll-behavior:contain;overflow-x:hidden}
 .header-status{min-width:0}
 @media(max-height:610px){.head{height:61px}.tabs{margin-bottom:6px;padding:2px}.tab{padding:7px 2px}.native-overview .metric{min-height:75px;padding-top:7px;padding-bottom:7px}.native-overview .model-card{padding-top:10px;padding-bottom:9px}}
+
+/* Local destructive operations: red title, text and borders, no fill. */
+.data-reset-card { border-color: #e9b2b2; }
+.data-reset-card h3 { color: #d74747; }
+.data-reset-actions { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
+.data-reset-actions .outline-small { color: #d74747; border-color: #e59a9a; white-space: normal; line-height: 1.35; min-height: 36px; padding: 7px 4px; }
+.data-reset-actions .outline-small:hover:not(:disabled) { color: #b72d2d; border-color: #d74747; background: #fff4f4; }

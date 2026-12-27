@@ -239,6 +239,12 @@ function settingsPage(): string {
           value="${Math.round((prefs?.idle_unload_s ?? 900) / 60)}" ${busy ? "disabled" : ""}>
         <button class="outline-small" data-action="save-idle-timeout" ${busy ? "disabled" : ""}>保存并重启服务</button></div>
     </div>
+    <div class="setting-card data-reset-card"><h3>清除数据</h3>
+      <div class="data-reset-actions">
+        <button class="outline-small" data-action="reset-data" ${busy ? "disabled" : ""}>清空用户数据</button>
+        <button class="outline-small" data-action="reset-all" ${busy ? "disabled" : ""}>清空用户数据（含配置）</button>
+      </div>
+    </div>
   </section>`;
 }
 const processRow = (label: string, id: string) => {
@@ -327,7 +333,7 @@ function mount() {
     <nav class="tabs" role="tablist">${(Object.keys(names) as Tab[]).map(key =>
       `<button role="tab" class="tab ${tab === key ? "selected" : ""}" data-tab="${key}">${names[key]}</button>`).join("")}</nav>
     <main id="content"></main>
-    <footer><span id="notice">${esc(notice)}</span><span>v0.7.2</span></footer>`;
+    <footer><span id="notice">${esc(notice)}</span><span>v0.7.5</span></footer>`;
   renderBody();
   translateDom(root);
 }
@@ -516,6 +522,30 @@ async function refreshKey() {
     if(field)field.value=keyCache;
   } catch(error) {mark("读取 API Key 失败："+String(error));}
 }
+async function resetUserData(full: boolean) {
+  if (busy) return;
+  const message = full
+    ? "将永久清除聊天、角色卡、画廊、图片和视频任务及文件、缓存、日志、配置和密钥。模型权重、公共参考图库及运行环境保留。需要重新注册模型并连接客户端。"
+    : "将永久清除聊天、角色卡、个人资料、画廊、图片和视频任务及文件、缓存和日志。保留软件配置、密钥、模型权重和公共参考图库。";
+  if (!window.confirm(tr(message) + "\n\n" + tr("此操作不可撤销，确定继续？"))) return;
+  busy = true;
+  renderBody();
+  try {
+    const restarted = await invoke<boolean>("reset_user_data", {full, confirmation:"RESET"});
+    if (full) {
+      keyCache = "";
+      cfHostnameDraft = null;
+      cfTokenDraft = "";
+      cfLatencyMs = null;
+      setLocale("zh-CN");
+      await refreshKey();
+    }
+    mark(full ? "用户数据及配置已清空，请重新注册模型" : restarted
+      ? "用户数据已清空，已请求恢复服务" : "用户数据已清空");
+  } catch (error) {
+    mark(tr("清除失败或被安全检查阻止") + "：" + String(error));
+  } finally { busy = false; await poll(); }
+}
 async function saveIdleTimeout() {
   const input=document.getElementById("idle-minutes") as HTMLInputElement|null;
   const raw=input?.value.trim()||"";
@@ -637,6 +667,8 @@ root.addEventListener("click", event => {
     if(item)showConfig(item);
   }
   else if (action === "save-idle-timeout") void saveIdleTimeout();
+  else if (action === "reset-data") void resetUserData(false);
+  else if (action === "reset-all") void resetUserData(true);
   else if (action === "open-chat") void task("open_chat", "已打开 Chat 页面");
   else if (action === "show-log") void showLogs();
 

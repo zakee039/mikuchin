@@ -704,8 +704,6 @@ def _async_image(svc, service, params, refs, auth, check_cancel, stage, diagnost
                 stage("正在提交异步生图任务")
                 kwargs={"json":params}
                 if refs:
-                    if len(refs)>3:
-                        raise ImageProviderError("异步接口最多支持3张参考图")
                     kwargs={"data":params,"files":[("image",(f"ref-{i}.{ext}",raw,mime)) for i,(raw,mime,ext) in enumerate(refs)]}
                 with session.post(base,headers=auth,**kwargs,timeout=(connect,min(timeout,60)),stream=True,allow_redirects=False) as r:
                     if r.status_code!=202:

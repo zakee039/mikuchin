@@ -125,6 +125,15 @@ class GatewayServer(ThreadingHTTPServer):
         self.characters = characters
         self.image_jobs = image_jobs
         self.reference_library = ReferenceLibrary(image_jobs.root.parent / "reference") if image_jobs else None
+        self.data_reset = {"generation": "", "full": False}
+        if image_jobs is not None:
+            try:
+                marker = json.loads((image_jobs.root.parent / "data-reset.json").read_text(encoding="utf-8"))
+                generation = marker.get("generation", "")
+                if isinstance(generation, str) and re.fullmatch(r"[0-9a-f]{32}", generation):
+                    self.data_reset = {"generation": generation, "full": marker.get("full") is True}
+            except (OSError, ValueError, AttributeError):
+                pass
         self.request_monitor = RequestMonitor()
         self.admission_lock = threading.Lock()
         self.admission_draining = False
@@ -272,7 +281,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.send_response(204)
             self._send_cors_headers()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Mikuchin-Data-Generation")
             self.send_header("Content-Length", "0")
             self.end_headers()
         else:
@@ -364,8 +373,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 "active_inference_requests": self.server.request_monitor.snapshot()["active"],
                 "active_mutation_requests": self.server.active_posts,
                 "admin_draining": self.server.admission_draining,
+                "data_reset": self.server.data_reset,
                 "component": "mikuchin-gateway", "official_polystrata_reachable": reachable,
-                "official_polystrata_release": "v0.2.20-poly.12",
+                "official_polystrata_release": "v0.2.20-poly.18",
                 "model": str(upstream_health.get("model") or "official-polystrata")[:180],
                 # None is intentional when the upstream lacks a loaded flag:
                 # never misreport an unknown model as idle-unloaded.
@@ -476,6 +486,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 if not blocked:
                     self.server.admission_draining = self.path.endswith("/drain")
             self._json(409 if blocked else 200, {"accepted": not blocked})
+            return
+        if (urlsplit(self.path).path == SESSIONS and self.server.data_reset["generation"]
+                and (self.headers.get("Origin") or self.headers.get("Sec-Fetch-Mode"))
+                and self.headers.get("X-Mikuchin-Data-Generation") != self.server.data_reset["generation"]):
+            if not self._authorized():
+                return
+            self._error(409, "User data was reset; reload this client before saving", "data_reset")
             return
         with self.server.admission_lock:
             blocked = self.server.admission_draining

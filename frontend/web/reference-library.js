@@ -90,11 +90,25 @@
 
   const dialog=document.createElement("dialog");
   dialog.className="reference-library-dialog";
-  dialog.innerHTML='<header class="reference-heading"><strong>挑选素材</strong><div class="reference-tabs"><button class="st-btn st-btn--secondary" type="button" data-random-batch>创建批量随机任务</button><button class="st-btn st-btn--secondary" type="button" data-ref-close>关闭</button></div></header><div class="reference-tabs" role="tablist"><button type="button" class="st-btn st-btn--secondary" data-type="pose">姿势</button><button type="button" class="st-btn st-btn--secondary" data-type="costume">服装</button><button type="button" class="st-btn st-btn--secondary" data-type="portrait">人像</button></div><div class="reference-search"><div class="reference-category" data-facet="category"></div><div class="reference-category" data-facet="first"></div><div class="reference-category" data-facet="second"></div><input type="search" class="st-input" placeholder="搜索素材名称或标签…" aria-label="搜索素材"></div><p class="muted small" data-ref-message role="status"></p><div class="reference-grid"></div><div class="reference-pages"><button type="button" class="st-btn st-btn--secondary" data-prev>上一页</button><span></span><button type="button" class="st-btn st-btn--secondary" data-next>下一页</button></div><footer class="reference-heading"><span class="muted small" data-ref-count></span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" data-clear>清空选择</button><button type="button" class="st-btn st-btn--primary" data-confirm>确认选择</button></div></footer>';
+  dialog.innerHTML='<header class="reference-heading"><strong>挑选素材</strong><div class="reference-tabs"><button class="st-btn st-btn--secondary" type="button" data-random-batch>创建批量随机任务</button><button class="st-btn st-btn--secondary" type="button" data-ref-close>关闭</button></div></header><div class="reference-tabs" role="tablist"><button type="button" class="st-btn st-btn--secondary" data-type="pose">姿势</button><button type="button" class="st-btn st-btn--secondary" data-type="costume">服装</button><button type="button" class="st-btn st-btn--secondary" data-type="portrait">人像</button></div><div class="reference-search"><div class="reference-category" data-facet="category"></div><div class="reference-category" data-facet="first"></div><div class="reference-category" data-facet="second"></div><input type="search" class="st-input" placeholder="搜索素材名称或标签…" aria-label="搜索素材"></div><p class="muted small" data-ref-message role="status"></p><div class="reference-grid"></div><div class="reference-pages"><button type="button" class="st-btn st-btn--secondary" data-prev>上一页</button><span></span><button type="button" class="st-btn st-btn--secondary" data-next>下一页</button></div><footer class="reference-heading"><span class="muted small" data-ref-count></span><div class="reference-tabs"><button type="button" class="st-btn st-btn--secondary" data-clear>清空选择</button><button type="button" class="st-btn st-btn--secondary" data-confirm-random hidden></button><button type="button" class="st-btn st-btn--primary" data-confirm>确认选择</button></div></footer>';
   document.body.append(dialog);
   const find=s=>dialog.querySelector(s), grid=find(".reference-grid"), query=find("input"), message=find("[data-ref-message]"), confirm=find("[data-confirm]");
   let kind="pose",page=1,total=0,revision=0,searchTimer,committing=false;
-  let target=null;
+  let target=null, randomSnapshot=null;
+  const randomButton=find("[data-confirm-random]");
+  function snapshot(){
+    return {category:filters.category,first:filters.first,second:filters.second,tags:[...filters.tags],q:query.value.trim().slice(0,200)};
+  }
+  function canRandom(){
+    return typeof target?.random==="function"&&randomSnapshot&&randomSnapshot.total>0&&JSON.stringify(randomSnapshot.filters)===JSON.stringify(snapshot());
+  }
+  function updateRandom(){
+    randomButton.hidden=true;
+    confirm.disabled=committing||(selected.size?!canSelect([...selected.values()]):!canRandom());
+    if(target?.random&&!selected.size&&canRandom())
+      confirm.title=tr("确认当前筛选范围内随机","Confirm random selection within current filters","現在の条件でランダム選択");
+    else confirm.removeAttribute("title");
+  }
   const slots=()=>target?target.slots():window.MikuchinImageStudio?.referenceSlots()||0;
   const selected=new Map(), selection=window.MikuchinReferenceSelection;
   const canSelect=items=>target?items.length<=slots():window.MikuchinImageStudio.canSelectLibraryReferences(items);
@@ -239,6 +253,7 @@
   function updateSelection(){
     find("[data-ref-count]").textContent=tr("已选择 "+selected.size+" 项 · 每类最多一项",selected.size+" selected · one per category",selected.size+" 件選択・各種類1件まで");
     confirm.disabled=committing||!selected.size||!canSelect([...selected.values()]);
+    updateRandom();
     for(const button of grid.querySelectorAll("button[data-id]")){
       button.setAttribute("aria-pressed",String(selected.has(button.dataset.id)));
       button.disabled=committing;
@@ -248,15 +263,18 @@
   function resetGrid(){secure()?.clearWithin(grid);grid.replaceChildren();}
   async function search(){
     const ticket=++revision;
+    randomSnapshot=null;updateRandom();
+    const currentFilters=snapshot();
     resetGrid();
     for(const b of dialog.querySelectorAll("[data-type]"))b.setAttribute("aria-selected",String(b.dataset.type===kind));
     message.textContent="正在读取素材…";
     try{
-      const params=new URLSearchParams({type:kind,q:query.value,category:filters.category,first:filters.first,second:filters.second,page:String(page)});
+      const params=new URLSearchParams({type:kind,q:currentFilters.q,category:filters.category,first:filters.first,second:filters.second,page:String(page)});
       if(kind==="costume")for(const tag of filters.tags)params.append("tag",tag);
       const data=await request("/search?"+params);
       if(ticket!==revision||!dialog.open)return;
       total=data.total;
+      randomSnapshot={filters:currentFilters,total};
       updateFilters(data);
       grid.classList.toggle("reference-grid--miku",kind==="portrait"&&filters.category==="Miku style");
       for(const item of data.items){
@@ -285,24 +303,36 @@
     }catch(e){if(ticket===revision)message.textContent="无法读取素材："+String(e.message||e);}
   }
   for(const b of dialog.querySelectorAll("[data-type]"))b.onclick=()=>{if(kind===b.dataset.type||committing)return;kind=b.dataset.type;query.value="";resetFilters();refreshFilter();};
-  query.oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;void search();},180);};
+  query.oninput=()=>{randomSnapshot=null;updateRandom();clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;void search();},180);};
   find("[data-prev]").onclick=()=>{if(page>1){page--;void search();}};
   find("[data-next]").onclick=()=>{if(page*48<total){page++;void search();}};
   find("[data-clear]").onclick=()=>{selected.clear();updateSelection();};
   find("[data-ref-close]").onclick=()=>{if(!committing)dialog.close();};
   dialog.addEventListener("cancel",e=>{if(committing)e.preventDefault();});
-  dialog.addEventListener("close",()=>{revision++;clearTimeout(searchTimer);closeMenus();resetGrid();selected.clear();});
+  dialog.addEventListener("close",()=>{if(dialog.open)return;revision++;clearTimeout(searchTimer);closeMenus();resetGrid();selected.clear();});
   confirm.onclick=async()=>{
-    if(committing||!selected.size)return;
+    if(committing||confirm.disabled)return;
+    const useRandom=!selected.size&&canRandom();
+    if(!selected.size&&!useRandom)return;
     committing=true;updateSelection();message.textContent="正在导入参考图…";
-    try{if(target)await target.select([...selected.values()]);else await window.MikuchinImageStudio.selectLibraryReferences([...selected.values()]);dialog.close();}
+    try{
+      if(useRandom)await target.random(randomSnapshot.filters,randomSnapshot.total);
+      else if(target)await target.select([...selected.values()]);
+      else await window.MikuchinImageStudio.selectLibraryReferences([...selected.values()]);
+      dialog.close();
+    }
     catch(e){message.textContent=String(e.message||e);}
     finally{committing=false;updateSelection();}
   };
   async function open(custom=null){
     if(dialog.open)return;
-    target=custom;
+    target=custom;randomSnapshot=null;
     selected.clear();kind=custom?.kind||"pose";page=1;query.value="";resetFilters();
+    if(custom?.filters){
+      const f=custom.filters;
+      filters.category=f.category||"";filters.first=f.first||"";filters.second=f.second||"";
+      filters.tags=new Set(f.tags||[]);query.value=f.q||"";
+    }
     find("[data-random-batch]").hidden=!!custom;
     for(const b of dialog.querySelectorAll("[data-type]"))b.hidden=!!custom?.kind&&b.dataset.type!==custom.kind;
     dialog.showModal();updateSelection();await search();
@@ -313,6 +343,6 @@
     window.MikuchinRandomBatch?.open();
   };
   get("img-pick-reference").onclick=()=>void open();
-  window.MikuchinReferenceLibrary={refresh,open,deactivate(){if(dialog.open&&!committing)dialog.close();}};
+  window.MikuchinReferenceLibrary={refresh,open,async randomFeatures(){try{const data=await request("/search?type=pose&page=1");return Number(data.random_batch_features)||0;}catch{return 0;}},deactivate(){if(dialog.open&&!committing)dialog.close();}};
   if(location.hash==="#settings")void refresh();
 })();

@@ -28,6 +28,7 @@ from .worker import singleton_lock
 from .gpu_gate import read_state
 from .admin_control import ControlServer
 from . import model_configs
+from .user_reset import pending_work
 
 
 LOG = logging.getLogger("mikuchin.supervisor")
@@ -110,6 +111,7 @@ class NativeSupervisor:
         self.recovery_quarantined = False  # partial shutdown must not bypass safety gates
         self.admin = None
         self.admin_thread = None
+        self.reset_stop = threading.Event()
 
     def _watch_stdin(self):
         """A parent Launcher or test harness can request STOP without signals."""
@@ -118,6 +120,8 @@ class NativeSupervisor:
                 for line in sys.stdin:
                     if line.strip() == "STOP":
                         break
+                    if line.strip() == "RESET_STOP":
+                        self.reset_stop.set()
             finally:
                 self.stop.set()
         threading.Thread(target=monitor, name="native-supervisor-stdin", daemon=True).start()
@@ -499,8 +503,36 @@ class NativeSupervisor:
             self.health_retry_after = time.monotonic() + 20
             self._write_status("degraded")
 
+    def _check_reset_stop(self):
+        if not self.reset_stop.is_set():
+            return
+        self.reset_stop.clear()
+        allowed, reason = self._manual_eligibility()
+        drained = False
+        try:
+            if allowed:
+                drained = self._set_gateway_drain(True)
+                allowed, reason = self._manual_eligibility() if drained else (False, "drain-not-confirmed")
+            if allowed:
+                pending = pending_work(self.data_dir)
+                if pending:
+                    allowed, reason = False, "pending-task:" + pending
+        except (OSError, ValueError, sqlite3.Error, RuntimeError):
+            allowed, reason = False, "task-state-unknown"
+        if not allowed and drained:
+            self._set_gateway_drain(False)
+        path = self.data_dir / "reset-stop-result.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"allowed": allowed, "reason": reason}), encoding="utf-8")
+        os.replace(tmp, path)
+        if allowed:
+            self.stop.set()
+
     def _watch(self):
         while not self.stop.wait(.5):
+            self._check_reset_stop()
+            if self.stop.is_set():
+                break
             if self.recovery_quarantined:
                 continue  # fail closed; explicit operator intervention required
             for role in self.roles:

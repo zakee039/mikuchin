@@ -4,6 +4,8 @@
 
 | GitHub Release | 日期（UTC） | 主程序 | Windows Launcher | Android / versionCode | 内容 |
 |---|---|---|---|---|---|
+| [`v0.7.5`](https://github.com/zakee039/mikuchin/releases/tag/v0.7.5) | 2026-12-27 | **0.7.5** | **0.7.5** | **0.7.5 / 705** | PolyStrata v0.2.20-poly.18、五张参考图的批量生成、两级本机数据清除。见[版本说明](RELEASE_v0.7.5.md)。 |
+| `v0.7.4` (local build; not published) | 2026-12-14 | **0.7.4** | **0.7.4** | **0.7.4 / 704** | Local two-level user data reset, character cleanup, safe lifecycle and client cache invalidation; cumulative material batch changes. See `docs/RELEASE_v0.7.4.md`. |
 | `v0.7.3` (source tag; no Release) | 2026-12-10 | **0.7.3** | **0.7.2** | **0.7.2 / 702** | API billing-aware retries, random material batches, mutually exclusive reference selection, persistent material types, three-level material filters and costume tag intersection. See `docs/RELEASE_v0.7.3.md`. |
 | `v0.7.2` | 2026-12-09 | **0.7.2** | **0.7.2** | **0.7.2 / 702** | Batch reference archives, Android video compatibility, queue controls hotfix. See `docs/RELEASE_v0.7.2.md`. |
 | `v0.7.1` (source tag; no Release) | 2026-12-08 | **0.7.1** | **0.7.1** | **0.7.1 / 701** | Media Studio refinement and ordered video drafts. |

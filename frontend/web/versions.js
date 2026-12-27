@@ -3,10 +3,10 @@
  * A new main program release does not automatically change client versions.
  */
 window.MIKUCHIN_VERSIONS = Object.freeze({
-  main: "0.7.3",
-  launcher: "0.7.2",
-  android: "0.7.2",
+  main: "0.7.5",
+  launcher: "0.7.5",
+  android: "0.7.5",
   // Generated from Gateway's pinned official_polystrata_release by versioning.py.
   // Display metadata only; do not gate this on an upstream health request.
-  polystrata: "v0.2.20-poly.12",
+  polystrata: "v0.2.20-poly.18",
 });

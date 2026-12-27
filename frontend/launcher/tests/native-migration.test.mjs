@@ -28,13 +28,14 @@ test("promoted Native launcher retains old-mixed configuration UX and language c
   assert.doesNotMatch(source, /id="native-model-select"|id="native-import-path"/);
   assert.match(rust, /const GATEWAY_PORT: u16 = 15239/);
   assert.match(rust, /const STABLE_PORT: u16 = 25239/);
-  assert.match(rust, /PolyStrata v0\.2\.20-poly\.5/);
   assert.match(rust, /fn list_native_model_configs\(/);
 });
 
-test("Gateway about page shows unchanged pinned PolyStrata release suffix",()=>{
-  assert.match(gateway,/official_polystrata_release.*v0\.2\.20-poly\.5/);
-  assert.match(versions,/polystrata: "v0\.2\.20-poly\.5"/);
+test("Launcher and About show the exact PolyStrata release pinned by Gateway", () => {
+  const pin = gateway.match(/"official_polystrata_release": "(v\d+\.\d+\.\d+-poly\.\d+)"/)?.[1];
+  assert.ok(pin, "Gateway must pin a numbered PolyStrata release");
+  assert.ok(rust.includes(`engine: "PolyStrata ${pin}".into()`));
+  assert.ok(versions.includes(`polystrata: "${pin}"`));
   assert.match(app,/v\.polystrata/);
   assert.doesNotMatch(app,/health\?\.official_polystrata_release/);
 });

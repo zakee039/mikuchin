@@ -3,6 +3,8 @@ import io
 import json
 import tempfile
 import unittest
+from email.parser import BytesParser
+from email.policy import default
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +32,7 @@ class AsyncImageTest(unittest.TestCase):
                 self.wfile.write(body)
             def do_POST(self):
                 events.append(("POST",self.path))
-                bodies.append(self.rfile.read(int(self.headers["Content-Length"])))
+                bodies.append((self.headers["Content-Type"],self.rfile.read(int(self.headers["Content-Length"]))))
                 self.reply(202,{"id":remote,"status":"queued"})
             def do_GET(self):
                 events.append(("GET",self.path))
@@ -40,21 +42,37 @@ class AsyncImageTest(unittest.TestCase):
                     self.reply(503,{"error":{"message":"temporary"}})
                 else:
                     self.reply(200,{"id":remote,"status":"completed"})
-        for refs in (False,True):
+        for count in (0,1,5,8):
             events.clear();bodies.clear()
             with tempfile.TemporaryDirectory() as temp, running(ThreadingHTTPServer(("127.0.0.1",0),Handler)) as port:
                 store=SimpleNamespace(root=Path(temp))
                 service=dict(id="api-compat-test",name="test",api_key="OFFLINE_SECRET",base_url=f"http://127.0.0.1:{port}/v1",model="fake",sizes="standard",reference_mode="multi",negative=False,seed=False,steps=False,proxy=False,connect_timeout_seconds=2,timeout_seconds=10,supports_async=True)
                 req=dict(prompt="offline prompt",size="1024x1024")
-                if refs:req["strata_reference_images"]=["data:image/png;base64,"+base64.b64encode(png).decode()]
+                refs=[]
+                for i in range(count):
+                    image=io.BytesIO()
+                    Image.new("RGB",(10,10),(i*20,40,60)).save(image,format="PNG")
+                    refs.append(image.getvalue())
+                if refs:req["strata_reference_images"]=["data:image/png;base64,"+base64.b64encode(raw).decode() for raw in refs]
                 with patch.object(p,"get",return_value=service),patch.object(p.time,"sleep"):
                     result=p.generate(store,req,diagnostic_id="img-"+("a"*24))
                 self.assertEqual([x for x in events if x[0]=="POST"],[("POST","/v1/images/jobs")])
                 self.assertEqual(events[-1],("GET","/v1/images/jobs/"+remote+"/content"))
                 self.assertTrue(base64.b64decode(result["data"][0]["b64_json"]).startswith(b"\x89PNG"))
                 self.assertEqual(json.loads((store.root/"async-remote"/("img-"+("a"*24)+".json")).read_text())["remote_id"],remote)
-                if refs:self.assertIn(b'name="image"',bodies[0])
-                else:self.assertEqual(json.loads(bodies[0])["response_format"],"url")
+                content_type,body=bodies[0]
+                if refs:
+                    message=BytesParser(policy=default).parsebytes(
+                        ("Content-Type: "+content_type+"\r\nMIME-Version: 1.0\r\n\r\n").encode()+body)
+                    files=[part for part in message.iter_parts() if part.get_param("name",header="content-disposition")=="image"]
+                    self.assertEqual(len(files),count)
+                    self.assertEqual([part.get_payload(decode=True) for part in files],refs)
+                    self.assertEqual([part.get_filename() for part in files],[f"ref-{i}.png" for i in range(count)])
+                else:self.assertEqual(json.loads(body)["response_format"],"url")
+                with patch.object(p,"get",return_value=service):
+                    with self.assertRaisesRegex(p.ImageServiceError,"at most 8"):
+                        p.generate(store,dict(req,strata_reference_images=["data:image/png;base64,"+base64.b64encode(png).decode()]*9))
+                self.assertEqual([x for x in events if x[0]=="POST"],[("POST","/v1/images/jobs")])
 
     def test_free_retry_resumes_known_id_or_replaces_terminal_failure(self):
         buf=io.BytesIO()

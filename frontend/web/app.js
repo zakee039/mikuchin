@@ -103,15 +103,53 @@ for (const b of document.querySelectorAll(".st-tab")) b.onclick = () => showTab(
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
 // ------------------------------------------------------------------ server access
+let dataGeneration = "";
+let dataResetting = false;
+async function applyDataReset(snapshot) {
+  const marker = snapshot?.data_reset;
+  if (!marker?.generation) return true;
+  if (dataResetting) return false;
+  if (dataGeneration === marker.generation) return true;
+  let seen = "";
+  try { seen = localStorage.getItem("mikuchin.data-reset-generation") || ""; } catch {}
+  if (seen === marker.generation) { dataGeneration = seen; return true; }
+  dataResetting = true;
+  sessionV1 = false;
+  messages = [];
+  attachments = [];
+  sessionId = "";
+  window.MikuchinSecureImages?.clearCache(true);
+  try {
+    localStorage.removeItem("strata.chat");
+    localStorage.removeItem("strata.session-id");
+    if (marker.full) {
+      localStorage.removeItem("strata.theme");
+      localStorage.removeItem("mikuchin.image-disk-cache.v1");
+    }
+  } catch {}
+  await window.MikuchinDiskImages?.clear();
+  // Clear display and reload every module from the current backend, including
+  // gallery, video, character and draft state. Retain the currently entered API key.
+  try {
+    localStorage.setItem("mikuchin.data-reset-generation", marker.generation);
+    location.reload();
+  } catch {
+    renderChat();
+    dataGeneration = marker.generation;
+    dataResetting = false;
+  }
+  return false;
+}
 function headers(json = false) {
   const h = {};
   const key = store.get("apikey", "");
   if (key) h.Authorization = "Bearer " + key;
   if (json) h["Content-Type"] = "application/json";
+  if (json && dataGeneration) h["X-Mikuchin-Data-Generation"] = dataGeneration;
   return h;
 }
 $("api-key").value = store.get("apikey", "");
-$("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); window.MikuchinSecureImages?.clearCache(true); toast("success", "API key saved", "Kept in this browser only."); void loadHealth(); enableServerSessions(); window.polyCharactersLoad?.(); window.MikuchinImageStudio?.refresh(); window.MikuchinChatApi?.refresh(); };
+$("api-key").onchange = () => { store.set("apikey", $("api-key").value.trim()); window.MikuchinSecureImages?.clearCache(true); toast("success", "API key saved", "Kept in this browser only."); void loadHealth().then(enableServerSessions); window.polyCharactersLoad?.(); window.MikuchinImageStudio?.refresh(); window.MikuchinChatApi?.refresh(); };
 
 let health = {model: "strata", images: false, max_context: 0};
 // Chat image generation is routed through authenticated ImageJobStore tasks.
@@ -120,6 +158,7 @@ async function loadHealth() {
     const response = await fetch("health", {headers: headers(), cache: "no-store"});
     if (!response.ok) throw Error("Health check HTTP " + response.status);
     health = await response.json();
+    if (!await applyDataReset(health)) return;
     $("attach-btn").title = health.images ? "Attach a text file or a picture (or drop it here)"
                                           : "Attach a text file (or drop it here)";
     $("chat-empty-sub").dataset.model = health.model;
@@ -228,6 +267,7 @@ async function pollNativeHealthStage(){
     if(response.status===401)return {auth:true};
     const snapshot=await response.json();
     if(snapshot.component!=="mikuchin-gateway")return {ok:false};
+    if(!await applyDataReset(snapshot))return {ok:false};
     lastNativeHealth=snapshot;lastNativeHealthAt=Date.now();
     return {ok:true};
   }catch(_){/* Gateway may actually be offline; let metrics handle it. */}
@@ -745,6 +785,7 @@ async function loadGlobalSampling() {
   if (!messages.length) settings = {...globalSampling};
 }
 async function enableServerSessions() {
+  if (dataResetting) return;
   try {
     const r = await fetch("v1/strata/sessions", {headers: headers()});
     if (r.status === 401) { toast("warn", "History needs API key", "Enter the local API key under Settings to access saved conversations.", 6500); return; }
@@ -799,12 +840,15 @@ function detachNativeTurnForNavigation() {
 }
 
 function saveChat() {
+  if (dataResetting) return;
   const snapshot = messages.map((m) => ({...m, images: (m.images || []).map((i) => ({...i})),
     files: (m.files || []).map((f) => ({...f}))}));
   store.set("chat", safeChat()); // fallback remains small; full images and files are stored by the server
   if (sessionV1 && sessionId && snapshot.length) {
     const id = sessionId;
+    const generation = dataGeneration;
     sessionSaveChain = sessionSaveChain.then(async () => {
+      if (dataResetting || generation !== dataGeneration) return;
       const r = await fetch("v1/strata/sessions", {
         method: "POST", headers: headers(true), body: JSON.stringify({id, web_messages: snapshot})});
       if (!r.ok) throw new Error("HTTP " + r.status);

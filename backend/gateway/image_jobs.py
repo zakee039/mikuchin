@@ -411,8 +411,19 @@ class ImageJobStore:
                 raise ValueError("invalid material type")
             if not material_type:
                 material_type={"姿势参考":"pose","服装参考":"costume","人像参考":"portrait"}.get(material_prompt.partition("：")[0],"")
+            placeholder=item.get("material_placeholder",False)
+            if type(placeholder) is not bool:
+                raise ValueError("invalid material placeholder")
+            if placeholder:
+                raw,mime=self.reference_bytes(ident)
+                with Image.open(io.BytesIO(raw)) as im:
+                    if mime!="image/png" or im.size!=(10,10) or im.convert("RGB").getextrema()!=((255,255),)*3:
+                        raise ValueError("placeholder must be a white 10x10 PNG")
+                if material_prompt or material_type:
+                    raise ValueError("placeholder cannot carry material instructions")
             saved.append({"id":ident,"name":name[:120],**({"material_prompt":material_prompt} if material_prompt else {}),
-                          **({"material_type":material_type} if material_type else {})})
+                          **({"material_type":material_type} if material_type else {}),
+                          **({"material_placeholder":True} if placeholder else {})})
         result["strata_reference_assets"]=saved
         if len(json.dumps(result,ensure_ascii=False)) > 44_000:
             raise ValueError("image request too large")
@@ -901,8 +912,19 @@ class ImageJobStore:
         slots=req.get("slots")
         if type(count) is not int or not 1<=count<=MAX_BATCH_PENDING:
             raise ValueError("batch count must be between 1 and 1000")
-        if not isinstance(slots,dict) or set(slots)!={"pose","costume","portrait"}:
-            raise ValueError("three material slots are required")
+        required={"pose","costume","portrait"}
+        five=req.get("protocol")==5
+        if not isinstance(slots,dict):
+            raise ValueError("invalid material slots")
+        if five:
+            if set(slots)!=required|{"portrait2","costume2"}:
+                raise ValueError("five ordered material slots are required")
+        else:
+            if req.get("protocol") is not None or not required<=set(slots) or set(slots)-required-{"portrait2"}:
+                raise ValueError("invalid legacy material slots")
+            if slots.get("portrait2") is not None and (not isinstance(slots["portrait2"],dict)
+                    or set(slots["portrait2"]) not in ({"id"},{"data_url"})):
+                raise ValueError("second portrait must be a selected or uploaded image")
         with self._db() as db:
             existing=receipt(db)
             if existing:return existing
@@ -916,31 +938,50 @@ class ImageJobStore:
         base["strata_reference_mode"]="multi"
         service=self._require_provider(base)
         if base["strata_image_profile"].startswith("local-") or service.get("reference_mode")!="multi":
-            raise ValueError("random batch requires a model accepting three reference images")
-        kinds=("pose","costume","portrait")
-        prefixes=("姿势参考","服装参考","人像参考")
+            raise ValueError("random batch requires a model accepting three reference images or more")
+        dual=slots.get("portrait2") is not None
+        if five:
+            kinds=("pose","portrait","costume","portrait2","costume2")
+            prefixes=("图1姿势参考","图2人像1参考","图3衣服1参考","图4人像2参考","图5衣服2参考")
+        else:
+            kinds=("pose","costume","portrait","portrait2") if dual else ("pose","costume","portrait")
+            prefixes=("姿势参考","服装参考","人像1参考","人像2参考") if dual else ("姿势参考","服装参考","人像参考")
+        def category(kind):
+            return {"portrait2":"portrait","costume2":"costume"}.get(kind,kind)
         cached={}
         prepared=[]
         with library.lock:
             pools=[]
             for kind in kinds:
                 slot=slots[kind]
-                if slot is None:
-                    pool=library.random_pool(kind)
+                material_kind=category(kind)
+                if five and isinstance(slot,dict) and set(slot)=={"empty"} and slot["empty"] is True:
+                    blank=io.BytesIO()
+                    Image.new("RGB",(10,10),"white").save(blank,format="PNG")
+                    ident=self._store_ref("data:image/png;base64,"+base64.b64encode(blank.getvalue()).decode("ascii"))
+                    cached[(kind,"blank")]=({"id":ident,"name":"空白占位图","material_prompt":"","material_type":"","material_placeholder":True},10,10)
+                    pool=["blank"]
+                elif slot is None:
+                    pool=library.random_pool(material_kind)
                     if not pool:raise ValueError("素材库缺少 "+kind+" 素材")
+                elif (five or kind in ("pose","costume")) and isinstance(slot,dict) and set(slot)=={"filters"}:
+                    pool=library.random_pool(material_kind,slot["filters"])
+                    if not pool:raise ValueError("当前"+{"pose":"姿势","costume":"服装","portrait":"人像"}[material_kind]+"筛选范围没有匹配素材")
                 elif isinstance(slot,dict) and set(slot)=={"id"}:
                     ident=slot["id"]
-                    if not isinstance(ident,str) or not CHAT_ID.fullmatch(ident) or library.entry(ident)["type"]!=kind:
+                    if not isinstance(ident,str) or not CHAT_ID.fullmatch(ident) or library.entry(ident)["type"]!=material_kind:
                         raise ValueError("incorrect material category")
                     pool=[ident]
-                elif kind=="portrait" and isinstance(slot,dict) and set(slot)=={"data_url"}:
+                elif material_kind=="portrait" and isinstance(slot,dict) and set(slot)=={"data_url"}:
                     ident=self._store_ref(slot["data_url"])
                     raw,_=self.reference_bytes(ident)
                     normalized=image_batch.normalize(raw)
                     if not normalized:raise ValueError("invalid uploaded portrait")
                     data,w,h=normalized
                     asset=self._store_ref("data:image/png;base64,"+base64.b64encode(data).decode("ascii"))
-                    cached[(kind,"upload")]=({"id":asset,"name":"上传人像","material_prompt":"","material_type":"portrait"},w,h)
+                    name="上传人像"+("2" if kind=="portrait2" else "1" if dual else "")
+                    hint=(prefixes[kinds.index(kind)]+"：上传人像") if five else (("人像2参考：第4张参考图" if kind=="portrait2" else "人像1参考：第3张参考图") if dual else "")
+                    cached[(kind,"upload")]=({"id":asset,"name":name,"material_prompt":hint,"material_type":"portrait"},w,h)
                     pool=["upload"]
                 else:raise ValueError("invalid material slot")
                 pools.append(pool)
@@ -953,8 +994,12 @@ class ImageJobStore:
                     if not normalized:raise ValueError("素材不可解码："+entry["name"])
                     data,w,h=normalized
                     ref=self._store_ref("data:image/png;base64,"+base64.b64encode(data).decode("ascii"))
-                    cached[key]=({"id":ref,"name":entry["name"][:120],"material_type":kind,
-                                  "material_prompt":prefix+"："+entry["prompt"] if entry["prompt"] else ""},w,h)
+                    material_kind=category(kind)
+                    description=entry["prompt"]
+                    if not five and dual and material_kind=="portrait":
+                        description=("第4张参考图" if kind=="portrait2" else "第3张参考图")+("；"+description if description else "")
+                    cached[key]=({"id":ref,"name":entry["name"][:120],"material_type":material_kind,
+                                  "material_prompt":prefix+"："+(description or entry["name"]) if five or description else ""},w,h)
                 return cached[key]
             total=math.prod(map(len,pools))
             rng=random.SystemRandom()
@@ -975,7 +1020,8 @@ class ImageJobStore:
                 if request.get("strata_resolution_mode")=="first":
                     edge=request.get("strata_resolution_long_edge")
                     if edge is None:raise ValueError("missing long edge")
-                    request["size"]=image_batch.first_size(items[0][1],items[0][2],edge)
+                    first=next((x for k,x in zip(kinds,items) if not (five and isinstance(slots[k],dict) and slots[k].get("empty") is True)),None)
+                    request["size"]=image_batch.first_size(first[1],first[2],edge) if first else f"{edge}x{edge}"
                 request=self._prepare(request)
                 if min(map(int,request["size"].split("x")))<256:
                     raise ValueError("random material aspect ratio exceeds resolution range")
@@ -1193,9 +1239,10 @@ class ImageJobStore:
             try:
                 if self.cancelled(ident): return
                 refs=[]
+                first_valid=next((i for i,item in enumerate(request.get("strata_reference_assets",[])) if not item.get("material_placeholder")),None)
                 for index,item in enumerate(request.get("strata_reference_assets",[])):
                     raw,mime=self.reference_bytes(item["id"])
-                    if index==0 and request.get("strata_resolution_mode")=="first":
+                    if index==first_valid and request.get("strata_resolution_mode")=="first":
                         # Crop only a temporary inference copy, preserving the original draft asset.
                         w,h=map(int,request["size"].split("x"))
                         with Image.open(io.BytesIO(raw)) as im:

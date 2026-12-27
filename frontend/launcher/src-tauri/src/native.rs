@@ -421,7 +421,12 @@ fn alive(inner: &mut Inner) -> bool {
 }
 
 fn start_managed(state: &AppState) -> Result<(), String> {
+    start_managed_impl(state, false)
+}
+
+fn start_managed_impl(state: &AppState, only_desired: bool) -> Result<(), String> {
     let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
+    if only_desired && !guard.desired { return Ok(()); }
     if guard.stopping { return Err("Supervisor is stopping; do not restart yet".into()); }
     if alive(&mut guard) { guard.desired = true; return Ok(()); }
     guard.desired = true;
@@ -484,6 +489,109 @@ fn refresh_child(inner: &mut Inner) {
         }
         Err(err) => { inner.last_error = format!("Supervisor status failed: {err}"); }
     }
+}
+
+// The reset is a local Tauri action, never a Gateway route. Hold the
+// lifecycle mutex from the admission gate through offline cleanup.
+fn reset_user_data_inner(state: &AppState, full: bool) -> Result<bool, String> {
+    let root = project_root()?;
+    let runtime = runtime_root(&root)?;
+    let data = root.join("user");
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    refresh_child(&mut inner);
+    if inner.stopping { return Err("Service is already stopping".into()); }
+    let was_running = alive(&mut inner);
+    if was_running {
+        let result_path = data.join("reset-stop-result.json");
+        match fs::remove_file(&result_path) {
+            Ok(()) => {},
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e.to_string()),
+        }
+        let child = inner.child.as_mut().ok_or("Supervisor missing")?;
+        let pipe = child.stdin.as_mut().ok_or("Supervisor control pipe missing")?;
+        pipe.write_all(b"RESET_STOP\n").map_err(|e| e.to_string())?;
+        pipe.flush().map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let answer = loop {
+            if let Ok(bytes) = fs::read(&result_path) {
+                break serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?;
+            }
+            if Instant::now() >= deadline || child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Err("Reset admission was not confirmed; no data deleted".into());
+            }
+            thread::sleep(Duration::from_millis(150));
+        };
+        if answer["allowed"] != true {
+            return Err(format!("Reset blocked: {}", answer["reason"].as_str().unwrap_or("unknown")));
+        }
+        inner.desired = false;
+        inner.stopping = true;
+        native_network::stop(&mut inner.tunnel_child);
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            if inner.child.as_mut().ok_or("Supervisor missing")?.try_wait()
+                .map_err(|e| e.to_string())?.is_some() { break; }
+            if Instant::now() >= deadline {
+                return Err("Cooperative shutdown not confirmed; no data deleted".into());
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        refresh_child(&mut inner);
+        let final_status: Value = serde_json::from_slice(&fs::read(data.join("supervisor-status.json"))
+            .map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        if final_status["phase"] != "stopped" {
+            return Err("Supervisor did not confirm clean shutdown; no data deleted".into());
+        }
+    }
+    if port_open(GATEWAY_PORT) || port_open(OFFICIAL_PORT) {
+        return Err("Native ports still in use; no data deleted".into());
+    }
+    inner.desired = false;
+    inner.stopping = true;
+    native_network::stop(&mut inner.tunnel_child);
+    let result = (|| -> Result<(), String> {
+        let mut cmd = Command::new(runtime.join(".venv/Scripts/python.exe"));
+        cmd.args(["-B", "-m", "backend.gateway.user_reset"]);
+        if full { cmd.arg("--full"); }
+        let output = cmd.current_dir(&root).creation_flags(CREATE_NO_WINDOW)
+            .output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!("Offline cleanup failed: {}", String::from_utf8_lossy(&output.stderr)));
+        }
+        if full {
+            let mut prefs = NativePrefs::default();
+            // Registered model configs were removed. Require explicit import
+            // and start rather than a watchdog loop with no model.
+            prefs.manual_unloaded = true;
+            native_prefs::save(&prefs)?;
+            inner.prefs = prefs;
+            security::store("api-key", &security::random_api_key()?)?;
+        }
+        Ok(())
+    })();
+    inner.stopping = false;
+    if let Err(err) = result {
+        inner.last_error = err.clone();
+        return Err(err);
+    }
+    inner.last_error.clear();
+    inner.cf_error.clear();
+    inner.failures.clear();
+    inner.last_restart = None;
+    inner.restarts = 0;
+    drop(inner);
+    if was_running && !full { start_managed(state)?; }
+    Ok(was_running && !full)
+}
+
+#[tauri::command]
+async fn reset_user_data(app: tauri::AppHandle, full: bool, confirmation: String) -> Result<bool, String> {
+    if confirmation != "RESET" { return Err("Explicit reset confirmation required".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        reset_user_data_inner(&state, full)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -601,7 +709,7 @@ fn describe_model_config(file: String, path: &Path, value: &Value) -> NativeMode
         vram_reserve_mib: arg_value("--vram-reserve-mib").and_then(|v| v.parse().ok()),
         idle_unload_s: value["idle_unload_s"].as_u64(),
         conversation_cache_mib: arg_value("--conversation-cache-mib"),
-        engine: "PolyStrata v0.2.20-poly.12".into(),
+        engine: "PolyStrata v0.2.20-poly.18".into(),
         path: path.to_string_lossy().to_string(),
     }
 }
@@ -1017,7 +1125,7 @@ fn watchdog(app: tauri::AppHandle) {
             }
         };
         if retry {
-            if let Err(err) = start_managed(&state) {
+            if let Err(err) = start_managed_impl(&state, true) {
                 let _ = app.emit("manager-error", err);
             }
         }
@@ -1129,7 +1237,7 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             start_service, stop_service, get_status, reveal_api_key, open_chat, get_log,
-            register_native_model_config, rotate_native_api_key,
+            register_native_model_config, rotate_native_api_key, reset_user_data,
             save_native_preferences, save_native_tunnel_token, install_native_tunnel,
             restart_native_tunnel, test_native_tunnel,
             get_native_language, set_native_language

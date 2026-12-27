@@ -26,8 +26,8 @@ def fixture():
                 path=f"img/{kind}-{i}.png"
                 thumb=f"thumbs/{kind}-{i}.png"
                 row={"id":str(i),"原图":path,"缩略图":thumb,"分类":"普通","标题":kind+str(i),"检索":kind}
-                if kind=="pose":row.update({"姿势名称":"站姿"+str(i),"体系":"全身单人・标准系"})
-                if kind=="costume":row["服装名称"]="外套"+str(i)
+                if kind=="pose":row.update({"姿势名称":"站姿"+str(i),"体系":"全身单人・标准系","角度":["正面","俯视"][i]})
+                if kind=="costume":row.update({"服装名称":"外套"+str(i),"标签":["大衣","包"] if i==0 else ["大衣","白色"]})
                 rows.append(row)
                 raw=png(64 if i==0 else 96,64,(20+index*60,20+i*60,50))
                 z.writestr(root+path,raw)
@@ -82,6 +82,115 @@ class RandomBatchTest(unittest.TestCase):
         self.assertEqual(len({r["strata_reference_assets"][2]["id"] for r in rows}),1)
         self.assertTrue(all(r["strata_reference_assets"][2]["name"]=="上传人像" for r in rows))
         self.assertEqual(len({r["size"] for r in rows}),1)
+    def test_filtered_pools_and_two_fixed_portraits(self):
+        portraits=self.lib.random_pool("portrait")
+        self.req["slots"]={"pose":{"filters":{"category":"全身单人・标准系","first":"普通","second":"俯视"}},
+                           "costume":{"filters":{"first":"大衣","tags":["包"]}},
+                           "portrait":{"id":portraits[0]},"portrait2":{"id":portraits[1]}}
+        result=self.jobs.random_batch(self.lib,self.req)
+        for ident in result["ids"]:
+            r=self.jobs.listing(ident)["request"]
+            assets=r["strata_reference_assets"]
+            self.assertEqual([x["name"] for x in assets[:2]],["站姿1","外套0"])
+            self.assertEqual([x["material_type"] for x in assets],["pose","costume","portrait","portrait"])
+            self.assertNotEqual(assets[2]["id"],assets[3]["id"])
+            self.assertIn("人像1参考：第3张参考图",r["prompt"])
+            self.assertIn("人像2参考：第4张参考图",r["prompt"])
+        self.assertEqual(self.jobs.random_batch(self.lib,self.req),result)
+    def test_dual_upload_and_mixed_reference(self):
+        def uploaded(color):
+            return {"data_url":"data:image/png;base64,"+base64.b64encode(png(80,100,color)).decode()}
+        self.req["count"]=1
+        self.req["slots"].update(portrait=uploaded((1,2,3)),portrait2=uploaded((3,2,1)))
+        result=self.jobs.random_batch(self.lib,self.req)
+        assets=self.jobs.listing(result["ids"][0])["request"]["strata_reference_assets"]
+        self.assertEqual([x["name"] for x in assets[2:]],["上传人像1","上传人像2"])
+        self.assertNotEqual(assets[2]["id"],assets[3]["id"])
+        self.req["request_id"]="b"*32
+        self.req["slots"]["portrait"]={"id":self.lib.random_pool("portrait")[0]}
+        result=self.jobs.random_batch(self.lib,self.req)
+        r=self.jobs.listing(result["ids"][0])["request"]
+        self.assertEqual(len(r["strata_reference_assets"]),4)
+        self.assertEqual(r["strata_reference_assets"][3]["id"],assets[3]["id"])
+        self.assertIn("人像2参考：第4张参考图",r["prompt"])
+    def test_empty_filtered_pool_never_falls_back(self):
+        self.req["slots"]["pose"]={"filters":{"category":"nonexistent"}}
+        with self.assertRaisesRegex(ValueError,"没有匹配素材"):
+            self.jobs.random_batch(self.lib,self.req)
+        self.assertEqual(self.jobs.activity()["running"],0)
+        self.req["slots"]["pose"]={"filters":{"tags":["大衣"]}}
+        with self.assertRaisesRegex(ValueError,"invalid random material filters"):
+            self.jobs.random_batch(self.lib,self.req)
+        self.assertEqual(self.jobs.activity()["running"],0)
+    def test_five_order_filtered_blank_and_retry(self):
+        portrait=self.lib.random_pool("portrait")[0]
+        self.req.update(protocol=5,count=2,slots={"pose":{"empty":True},"portrait":{"id":portrait},
+            "costume":{"filters":{"first":"大衣","tags":["包"]}},"portrait2":{"empty":True},"costume2":{"empty":True}})
+        self.req["request"].update(strata_resolution_mode="first",strata_resolution_long_edge=1024)
+        result=self.jobs.random_batch(self.lib,self.req)
+        for ident in result["ids"]:
+            r=self.jobs.listing(ident)["request"];a=r["strata_reference_assets"]
+            self.assertEqual(len(a),5)
+            self.assertEqual([i for i,x in enumerate(a) if x.get("material_placeholder")],[0,3,4])
+            self.assertEqual(a[0]["id"],a[3]["id"]);self.assertEqual(a[3]["id"],a[4]["id"])
+            for i in [0,3,4]:
+                raw,mime=self.jobs.reference_bytes(a[i]["id"])
+                self.assertEqual(mime,"image/png")
+                with Image.open(io.BytesIO(raw)) as im:
+                    self.assertEqual(im.size,(10,10));self.assertEqual(im.mode,"RGB")
+                    self.assertEqual(im.getextrema(),((255,255),)*3)
+                self.assertNotIn("material_prompt",a[i])
+            self.assertEqual(a[2]["name"],"外套0")
+            self.assertIn("图2人像1参考",r["prompt"])
+            self.assertIn("图3衣服1参考",r["prompt"])
+            self.assertNotIn("图1姿势参考",r["prompt"])
+            self.assertNotIn("图4人像2参考",r["prompt"])
+            self.assertEqual(r["size"],"1024x1024")
+        self.assertEqual(self.jobs.random_batch(self.lib,self.req),result)
+        self.jobs.pause_all();retried=self.jobs.retry_failed(result["ids"])
+        self.assertEqual(retried["retried"],2)
+        for row in self.jobs.listing(kind="generate",limit=20)["jobs"]:
+            self.assertEqual([i for i,x in enumerate(row["request"]["strata_reference_assets"]) if x.get("material_placeholder")],[0,3,4])
+    def test_five_all_blank_square_and_second_costume(self):
+        self.req.update(protocol=5,count=1,slots={k:{"empty":True} for k in ("pose","portrait","costume","portrait2","costume2")})
+        self.req["request"].update(strata_resolution_mode="first",strata_resolution_long_edge=1536)
+        result=self.jobs.random_batch(self.lib,self.req)
+        r=self.jobs.listing(result["ids"][0])["request"]
+        self.assertEqual(r["size"],"1536x1536")
+        self.assertEqual(r["prompt"],"example")
+        self.assertEqual(len(r["strata_reference_assets"]),5)
+        self.assertTrue(all(x.get("material_placeholder") for x in r["strata_reference_assets"]))
+        self.req["request_id"]="c"*32
+        self.req["slots"]["costume2"]={"filters":{"tags":["白色"]}}
+        result=self.jobs.random_batch(self.lib,self.req)
+        r=self.jobs.listing(result["ids"][0])["request"]
+        self.assertEqual(r["strata_reference_assets"][4]["name"],"外套1")
+        self.assertIn("图5衣服2参考",r["prompt"])
+        self.assertEqual(r["size"],"1536x1024")
+    def test_five_dual_upload_order_and_payload(self):
+        def upload(color):
+            return {"data_url":"data:image/png;base64,"+base64.b64encode(png(80,100,color)).decode()}
+        self.req.update(protocol=5,count=1,slots={"pose":{"empty":True},"portrait":upload((1,2,3)),
+          "costume":{"empty":True},"portrait2":upload((3,2,1)),"costume2":{"empty":True}})
+        self.req["request"].update(strata_resolution_mode="first",strata_resolution_long_edge=1024,strata_auto_retry=0)
+        result=self.jobs.random_batch(self.lib,self.req);ident=result["ids"][0]
+        r=self.jobs.listing(ident)["request"];a=r["strata_reference_assets"]
+        self.assertEqual([x["name"] for x in a],["空白占位图","上传人像1","空白占位图","上传人像2","空白占位图"])
+        self.assertNotEqual(a[1]["id"],a[3]["id"])
+        self.assertEqual(r["size"],"832x1024")
+        captured=[]
+        def provider(store,payload,**kwargs):
+            captured.extend(payload["strata_reference_images"])
+            raise ValueError("synthetic offline stop")
+        self.jobs._provider=provider
+        self.jobs.execute_claimed(ident,r)
+        self.assertEqual(len(captured),5)
+        for i in [0,2,4]:
+            self.assertTrue(captured[i].startswith("data:image/png;base64,"))
+            with Image.open(io.BytesIO(base64.b64decode(captured[i].split(",",1)[1]))) as im:
+                self.assertEqual(im.size,(10,10));self.assertEqual(im.getextrema(),((255,255),)*3)
+        self.assertTrue(captured[1].startswith("data:image/jpeg;base64,"))
+        self.assertTrue(captured[3].startswith("data:image/png;base64,"))
     def test_invalid_slot_or_capacity_no_partial_commit(self):
         self.req["slots"]["pose"]={"id":self.lib.random_pool("costume")[0]}
         with self.assertRaisesRegex(ValueError,"category"):
