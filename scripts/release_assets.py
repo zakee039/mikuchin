@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import zipfile
 
 import versioning
 
@@ -44,6 +45,17 @@ def assets_of(m: dict) -> list[str]:
     return paths
 
 
+def source_omissions(zip_file: Path, version: str) -> list[str]:
+    prefix = f"Mikuchin-Main-v{version}/"
+    with zipfile.ZipFile(zip_file) as archive:
+        pin = archive.read(prefix + "OFFICIAL_POLYSTRATA_PIN.txt").decode("utf-8")
+        omissions = [line.removeprefix("Excluded: ") for line in pin.splitlines()
+                     if line.startswith("Excluded: ")]
+        if any(prefix + name in archive.namelist() for name in omissions):
+            raise ValueError("Excluded file present in source archive")
+    return omissions
+
+
 def build(m: dict) -> int:
     if versioning.validate(m, write=False):
         raise ValueError("Sources are not synchronized with versions.json")
@@ -57,13 +69,15 @@ def build(m: dict) -> int:
     expected = sha_file.read_text(encoding="ascii").strip().split()[0]
     if expected.lower() != digest(zip_file):
         raise ValueError("Main ZIP SHA256 sidecar mismatch")
+    omissions = source_omissions(zip_file, m["components"]["main"]["version"])
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     result = {
         "schema": 1,
         "tag": m["release"],
         "commit": head,
         "components": m["components"],
-        "notes": "Android internal version and signer checked separately; native Windows CUDA13.2 SM86 optional.",
+        "source_omissions": omissions,
+        "notes": "The Windows launcher requires a configured backend and runtime. Android version and signer checked separately.",
         "assets": [
             {"filename": name, "bytes": (DIST / name).stat().st_size,
              "sha256": digest(DIST / name)}
@@ -91,6 +105,9 @@ def verify(m: dict) -> int:
         file = DIST / asset["filename"]
         if not file.is_file() or file.stat().st_size != asset["bytes"] or digest(file) != asset["sha256"]:
             raise ValueError("Release manifest integrity verification failed for " + str(file))
+    version = m["components"]["main"]["version"]
+    if data.get("source_omissions", []) != source_omissions(DIST / assets_of(m)[0], version):
+        raise ValueError("Source omissions differ from the release manifest")
     print(f"Verified {len(data['assets'])} release assets for {m['release']}")
     return 0
 

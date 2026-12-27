@@ -9,6 +9,7 @@
 ## 2026-12-27 v0.7.5
 
 - 主程序、Windows 启动器和 Android 统一为 0.7.5，Android versionCode 为 705。沿用 PolyStrata `v0.2.20-poly.18`，详见 `docs/RELEASE_v0.7.5.md`。正式入口已在安全退出后更新，发布资产使用优化构建的 EXE、NSIS 和原证书签名的 APK。
+- 由于上游可选集成测试 `terminal/integrations/harness/tool_flow_e2e.py` 曾触发本机安全告警，本机官方子模块使用 Git 稀疏检出，仅排除这一项。源码 ZIP 的 `OFFICIAL_POLYSTRATA_PIN.txt` 和发布清单的 `source_omissions` 列出该例外，官方提交指针和其余源文件保持不变。
 
 ## 2026-12-27 PolyStrata poly.18
 
